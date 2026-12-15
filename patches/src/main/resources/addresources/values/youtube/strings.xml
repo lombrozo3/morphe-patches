@@ -210,6 +210,17 @@ Export folder: %s"</string>
     <string name="morphe_feed_long_press_menu_summary">Tapping and holding anywhere on a feed video opens its menu</string>
     <string name="morphe_feed_watch_later_button_title">Show Watch later button on thumbnails</string>
     <string name="morphe_feed_watch_later_button_summary">A Watch later button is shown on the thumbnails of feed videos, with a check mark if the video is saved. Tapping it saves or removes the video, and tapping and holding it opens Save to playlist</string>
+    <string name="morphe_feed_watch_later_bulk_select_title">Select several Watch later videos</string>
+    <string name="morphe_feed_watch_later_bulk_select_summary">Tapping and holding the check mark of a saved video starts selecting, instead of opening Save to playlist. Tap check marks to select videos, then remove them from Watch later together</string>
+    <string name="morphe_feed_watch_later_bulk_selected">%s selected</string>
+    <string name="morphe_feed_watch_later_bulk_select_all">Select all</string>
+    <string name="morphe_feed_watch_later_bulk_remove">Remove</string>
+    <string name="morphe_feed_watch_later_bulk_cancel">Cancel</string>
+    <string name="morphe_feed_watch_later_bulk_confirm_title">Remove from Watch later?</string>
+    <string name="morphe_feed_watch_later_bulk_confirm_message">%s videos will be removed from Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_removed">Removed %s videos from Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_not_saved">This video is not in Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_none_selected">No videos selected</string>
 
     <!-- interaction.hapticfeedback.disableHapticFeedbackPatch -->
     <string name="morphe_disable_haptic_feedback_title">Haptic feedback</string>

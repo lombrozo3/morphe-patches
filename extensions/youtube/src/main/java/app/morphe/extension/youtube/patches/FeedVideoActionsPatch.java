@@ -7,6 +7,10 @@
 
 package app.morphe.extension.youtube.patches;
 
+import static app.morphe.extension.shared.StringRef.str;
+
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -16,6 +20,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.LocaleList;
@@ -25,13 +30,16 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.support.v7.widget.RecyclerView;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -46,6 +54,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -101,6 +110,8 @@ public final class FeedVideoActionsPatch {
 
     private static final boolean LONG_PRESS_MENU = isPatchIncluded() && Settings.FEED_LONG_PRESS_MENU.get();
     private static final boolean WATCH_LATER_BUTTON = isPatchIncluded() && Settings.FEED_WATCH_LATER_BUTTON.get();
+    /** Tapping and holding the check mark of a saved video selects videos to remove from Watch later together. */
+    private static final boolean BULK_SELECT = WATCH_LATER_BUTTON && Settings.FEED_WATCH_LATER_BULK_SELECT.get();
     /** Also used by FeedVideoCardsPatch, which checks the cards only if a feature needs them. */
     public static final boolean QUEUE_BUTTON_ENABLED = Settings.NATIVE_QUEUE_THUMBNAIL_BUTTON.get()
             && AddToQueuePatch.isPatchIncluded() && NativePlaylistQueuePatch.isPatchIncluded();
@@ -510,6 +521,7 @@ public final class FeedVideoActionsPatch {
          */
         private final class ThumbnailButton extends Drawable {
             private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint selectionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             private final GlassThumbnailBadgesPatch.Glass glass = new GlassThumbnailBadgesPatch.Glass();
             private final float[] glassRadii = new float[8];
             private final RectF glassBounds = new RectF();
@@ -557,14 +569,40 @@ public final class FeedVideoActionsPatch {
                     canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, backgroundPaint);
                 }
 
+                final int selectionState = isQueue || !BULK_SELECT
+                        ? BulkSelect.STATE_NONE : BulkSelect.stateOf(videoId);
+                if (selectionState == BulkSelect.STATE_SELECTED) {
+                    // Filled like a checked box.
+                    selectionPaint.setStyle(Paint.Style.FILL);
+                    selectionPaint.setColor(BulkSelect.SELECTED_COLOR);
+                    canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, selectionPaint);
+                } else if (selectionState == BulkSelect.STATE_UNSELECTED) {
+                    // An empty ring like an unchecked box.
+                    final float stroke = radius / 8f;
+                    selectionPaint.setStyle(Paint.Style.STROKE);
+                    selectionPaint.setStrokeWidth(stroke);
+                    selectionPaint.setColor(BADGE_ICON_COLOR);
+                    canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(),
+                            radius * 0.6f, selectionPaint);
+                }
+
                 Drawable icon = isQueue ? getQueueIcon()
+                        : selectionState == BulkSelect.STATE_UNSELECTED ? null
                         : getWatchLaterIcon(videoId != null && savedVideos.containsKey(videoId));
                 if (icon != null) {
                     final int iconSize = bounds.width() * BADGE_ICON_DP / BADGE_SIZE_DP;
                     final int left = bounds.centerX() - iconSize / 2;
                     final int top = bounds.centerY() - iconSize / 2;
                     icon.setBounds(left, top, left + iconSize, top + iconSize);
+                    // Videos that are not in Watch later cannot be selected.
+                    final boolean dimmed = selectionState == BulkSelect.STATE_DIMMED;
+                    if (dimmed) {
+                        icon.setAlpha(BulkSelect.DIMMED_ICON_ALPHA);
+                    }
                     icon.draw(canvas);
+                    if (dimmed) {
+                        icon.setAlpha(0xFF);
+                    }
                 }
             }
 
@@ -1119,6 +1157,9 @@ public final class FeedVideoActionsPatch {
                 if (WATCH_LATER_BUTTON && card.buttons.added) {
                     fetchSavedVideosIfNeeded();
                 }
+                if (BULK_SELECT && card.buttons.added) {
+                    BulkSelect.onCardShown(videoId);
+                }
             } else {
                 card.buttons.remove();
             }
@@ -1656,6 +1697,9 @@ public final class FeedVideoActionsPatch {
     }
 
     private static void updateWatchLaterBadges() {
+        if (BULK_SELECT) {
+            BulkSelect.onSavedVideosChanged();
+        }
         for (VideoCard card : cards.values()) {
             card.buttons.watchLater.invalidateSelf();
         }
@@ -1744,6 +1788,10 @@ public final class FeedVideoActionsPatch {
         if (videoId == null) {
             Logger.printDebug(() -> "Video of the card not found");
             Utils.showSnackbarShort(VIDEO_ID_NOT_FOUND.toString());
+            return;
+        }
+
+        if (BULK_SELECT && BulkSelect.handleTap(videoId, saveToPlaylist)) {
             return;
         }
 
@@ -1840,4 +1888,328 @@ public final class FeedVideoActionsPatch {
             Logger.printException(() -> "onFlyoutCreated failure", ex);
         }
     }
+
+    /**
+     * Selects several videos of Watch later on the feed cards, such as on the Videos tab of a channel,
+     * and removes them from Watch later together.
+     * <ul>
+     *   <li>Tapping and holding the check mark of a saved video starts selecting, with that video selected.</li>
+     *   <li>While selecting, the Watch later button of a saved video is a checkbox: an empty ring,
+     *       or filled when selected. Tapping it selects or unselects the video. Videos that are
+     *       not in Watch later are dimmed and cannot be selected.</li>
+     *   <li>A bar at the bottom of the screen shows how many videos are selected, and can select all,
+     *       remove the selected videos, or cancel. Select all also selects the saved videos that are
+     *       shown later while scrolling, except the ones unselected by tapping.</li>
+     * </ul>
+     * The selection is kept across pages until it's removed or canceled, so videos of several channels
+     * can be removed together. The removal runs the playlist edit command of the app, the same as
+     * the Watch later button, so the app updates its own save buttons and shows its own message.
+     * Used only on the main thread.
+     */
+    private static final class BulkSelect {
+        static final int STATE_NONE = 0;
+        /** A saved video that is not selected. */
+        static final int STATE_UNSELECTED = 1;
+        static final int STATE_SELECTED = 2;
+        /** A video that is not saved, which cannot be selected. */
+        static final int STATE_DIMMED = 3;
+
+        static final int SELECTED_COLOR = 0xFFCC0000;
+        static final int DIMMED_ICON_ALPHA = 0x55;
+        private static final int BAR_COLOR = 0xF0212121;
+        private static final int BAR_TEXT_COLOR = 0xFFFFFFFF;
+        private static final int BAR_REMOVE_COLOR = 0xFFFF6E6E;
+        private static final int BAR_CORNER_DP = 24;
+        private static final int BAR_SIDE_MARGIN_DP = 12;
+        /** Above the navigation bar of the app. */
+        private static final int BAR_BOTTOM_MARGIN_DP = 72;
+        private static final int BAR_PADDING_DP = 8;
+        private static final int BAR_BUTTON_PADDING_DP = 12;
+        private static final int BAR_ELEVATION_DP = 8;
+        /** Videos removed by one edit command, so a large selection is not one huge request. */
+        private static final int MAX_VIDEOS_PER_COMMAND = 50;
+
+        private static boolean active;
+        /** If the saved videos shown while scrolling are selected too. */
+        private static boolean selectAll;
+        private static final Set<String> selected = new LinkedHashSet<>();
+        /** Videos unselected by tapping, which select all does not select again. */
+        private static final Set<String> unselected = new HashSet<>();
+        private static WeakReference<View> barRef = new WeakReference<>(null);
+        private static WeakReference<TextView> countRef = new WeakReference<>(null);
+
+        static int stateOf(@Nullable String videoId) {
+            if (!active || videoId == null) {
+                return STATE_NONE;
+            }
+            if (!savedVideos.containsKey(videoId)) {
+                return STATE_DIMMED;
+            }
+            return selected.contains(videoId) ? STATE_SELECTED : STATE_UNSELECTED;
+        }
+
+        /**
+         * @param longPress If the Watch later button was tapped and held.
+         * @return If the tap was handled, and the Watch later button must not run its own action.
+         */
+        static boolean handleTap(String videoId, boolean longPress) {
+            final boolean saved = savedVideos.containsKey(videoId);
+            if (active) {
+                if (saved) {
+                    toggle(videoId);
+                } else {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_not_saved"));
+                }
+                return true;
+            }
+            if (longPress && saved) {
+                return start(videoId);
+            }
+            return false;
+        }
+
+        private static boolean start(String videoId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null || !showBar(activity)) {
+                return false;
+            }
+            Logger.printDebug(() -> "Selecting Watch later videos, starting with: " + videoId);
+            active = true;
+            selectAll = false;
+            selected.clear();
+            unselected.clear();
+            selected.add(videoId);
+            refresh();
+            return true;
+        }
+
+        private static void toggle(String videoId) {
+            if (selected.remove(videoId)) {
+                unselected.add(videoId);
+            } else {
+                selected.add(videoId);
+                unselected.remove(videoId);
+            }
+            refresh();
+        }
+
+        private static void selectAllVideos() {
+            selectAll = true;
+            unselected.clear();
+            for (VideoCard card : cards.values()) {
+                String videoId = card.buttons.videoId;
+                if (card.buttons.added && videoId != null && savedVideos.containsKey(videoId)) {
+                    selected.add(videoId);
+                }
+            }
+            refresh();
+        }
+
+        /**
+         * Called when the Watch later button of a card is placed, such as while scrolling.
+         */
+        static void onCardShown(@Nullable String videoId) {
+            if (active && selectAll && videoId != null && savedVideos.containsKey(videoId)
+                    && !unselected.contains(videoId) && selected.add(videoId)) {
+                updateCount();
+            }
+        }
+
+        /**
+         * A selected video removed from Watch later in another way, such as with its menu, is unselected.
+         */
+        static void onSavedVideosChanged() {
+            if (active && selected.retainAll(savedVideos.keySet())) {
+                updateCount();
+            }
+        }
+
+        static void stop() {
+            active = false;
+            selectAll = false;
+            selected.clear();
+            unselected.clear();
+            View bar = barRef.get();
+            barRef = new WeakReference<>(null);
+            countRef = new WeakReference<>(null);
+            if (bar != null && bar.getParent() instanceof ViewGroup parent) {
+                parent.removeView(bar);
+            }
+            invalidateBadges();
+        }
+
+        private static void refresh() {
+            updateCount();
+            invalidateBadges();
+        }
+
+        private static void invalidateBadges() {
+            for (VideoCard card : cards.values()) {
+                card.buttons.watchLater.invalidateSelf();
+            }
+        }
+
+        private static void updateCount() {
+            TextView count = countRef.get();
+            if (count != null) {
+                count.setText(str("morphe_feed_watch_later_bulk_selected", selected.size()));
+            }
+        }
+
+        private static void confirmRemove() {
+            if (selected.isEmpty()) {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_none_selected"));
+                return;
+            }
+            final List<String> videoIds = new ArrayList<>(selected);
+            Activity activity = Utils.getActivity();
+            if (videoIds.size() == 1 || activity == null) {
+                // One video is removed right away, the same as tapping its check mark.
+                remove(videoIds);
+                return;
+            }
+            new AlertDialog.Builder(activity)
+                    .setTitle(str("morphe_feed_watch_later_bulk_confirm_title"))
+                    .setMessage(str("morphe_feed_watch_later_bulk_confirm_message", videoIds.size()))
+                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> remove(videoIds))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+        }
+
+        private static void remove(List<String> videoIds) {
+            try {
+                final String playlistId = getSavedVideosPlaylistId();
+                int removed = 0;
+                for (int start = 0; start < videoIds.size(); start += MAX_VIDEOS_PER_COMMAND) {
+                    List<String> part = videoIds.subList(start,
+                            Math.min(start + MAX_VIDEOS_PER_COMMAND, videoIds.size()));
+                    var edit = PlaylistQueueRenderer.PlaylistEditEndpoint.newBuilder().setPlaylistId(playlistId);
+                    for (String videoId : part) {
+                        edit.addActions(PlaylistQueueRenderer.PlaylistEditAction.newBuilder()
+                                .setAction(PlaylistEdit.PlaylistEditActionType.ACTION_REMOVE_VIDEO_BY_VIDEO_ID_VALUE)
+                                .setRemovedVideoId(videoId));
+                        // The save buttons of the video are updated the same as by the menu items.
+                        String entityKey = FeedCardLayoutPatch.videoEntityKey(videoId,
+                                FeedCardLayoutPatch.SAVE_TO_PLAYLIST_LIST_ENTITY_TYPE);
+                        edit.addClientActions(saveButtonStateCommand(entityKey,
+                                PlaylistQueueRenderer.SaveToPlaylistListEntityUpdateCommand.Action.REMOVE));
+                    }
+                    var command = PlaylistQueueRenderer.NavigationEndpoint.newBuilder()
+                            .setPlaylistEditEndpoint(edit)
+                            .build();
+                    if (!CommandRouterPatch.executeCommand(command.toByteArray(), new HashMap<>())) {
+                        Logger.printDebug(() -> "No command router of a shown activity");
+                        break;
+                    }
+                    for (String videoId : part) {
+                        savedVideos.remove(videoId);
+                    }
+                    removed += part.size();
+                }
+
+                final int removedCount = removed;
+                Logger.printDebug(() -> "Removed " + removedCount + " of " + videoIds.size()
+                        + " selected videos from Watch later");
+                if (removed > 0) {
+                    // The command does not tell if it worked, but the app shows its own message.
+                    savedVideosChanges.incrementAndGet();
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_removed", removed));
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "remove failure", ex);
+            }
+            stop();
+            updateWatchLaterBadges();
+        }
+
+        /**
+         * @return If the bar is shown.
+         */
+        private static boolean showBar(Activity activity) {
+            View existing = barRef.get();
+            if (existing != null && existing.isAttachedToWindow()) {
+                return true;
+            }
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            if (content == null) {
+                return false;
+            }
+
+            final float density = activity.getResources().getDisplayMetrics().density;
+            LinearLayout bar = new LinearLayout(activity);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            final int padding = Math.round(BAR_PADDING_DP * density);
+            bar.setPadding(padding * 2, padding, padding, padding);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(BAR_COLOR);
+            background.setCornerRadius(BAR_CORNER_DP * density);
+            bar.setBackground(background);
+            bar.setElevation(BAR_ELEVATION_DP * density);
+            // Touches between the buttons are not given to the feed below the bar.
+            bar.setClickable(true);
+
+            TextView count = new TextView(activity);
+            count.setTextColor(BAR_TEXT_COLOR);
+            count.setTextSize(15);
+            count.setTypeface(count.getTypeface(), android.graphics.Typeface.BOLD);
+            count.setSingleLine(true);
+            bar.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_select_all"),
+                    BAR_TEXT_COLOR, v -> selectAllVideos()));
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_remove"),
+                    BAR_REMOVE_COLOR, v -> confirmRemove()));
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_cancel"),
+                    BAR_TEXT_COLOR, v -> stop()));
+
+            bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(@NonNull View view) {
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(@NonNull View view) {
+                    // The activity was closed. stop() clears the bar before removing it.
+                    if (barRef.get() == view) {
+                        stop();
+                    }
+                }
+            });
+
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM);
+            final int sideMargin = Math.round(BAR_SIDE_MARGIN_DP * density);
+            params.setMargins(sideMargin, 0, sideMargin, Math.round(BAR_BOTTOM_MARGIN_DP * density));
+            content.addView(bar, params);
+
+            barRef = new WeakReference<>(bar);
+            countRef = new WeakReference<>(count);
+            return true;
+        }
+
+        private static TextView barButton(Activity activity, float density, String text, int color,
+                                          View.OnClickListener listener) {
+            TextView button = new TextView(activity);
+            button.setText(text);
+            button.setTextColor(color);
+            button.setTextSize(14);
+            button.setTypeface(button.getTypeface(), android.graphics.Typeface.BOLD);
+            button.setSingleLine(true);
+            final int padding = Math.round(BAR_BUTTON_PADDING_DP * density);
+            button.setPadding(padding, padding, padding, padding);
+            button.setClickable(true);
+            button.setFocusable(true);
+            button.setOnClickListener(v -> {
+                try {
+                    listener.onClick(v);
+                } catch (Exception ex) {
+                    Logger.printException(() -> "Watch later selection bar click failure", ex);
+                }
+            });
+            return button;
+        }
+    }
+
 }
