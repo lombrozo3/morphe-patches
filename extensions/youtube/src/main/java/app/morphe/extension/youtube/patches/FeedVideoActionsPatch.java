@@ -307,6 +307,58 @@ public final class FeedVideoActionsPatch {
         return false;
     }
 
+    /**
+     * @return If the view is on the Watch later playlist page.
+     */
+    private static boolean isOnWatchLaterPage(View view) {
+        for (View current = view; current != null;
+             current = current.getParent() instanceof View parent ? parent : null) {
+            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
+                String browseId = page.patch_getBrowseId();
+                return browseId != null
+                        && (browseId.equals(PLAYLIST_BROWSE_ID_PREFIX + SaveToWatchLaterPatch.WATCH_LATER_PLAYLIST_ID)
+                        || browseId.equals(PLAYLIST_BROWSE_ID_PREFIX + getSavedVideosPlaylistId()));
+            }
+        }
+        return false;
+    }
+
+    @Nullable
+    private static Drawable removeOlderIcon;
+
+    /**
+     * Called by {@link FlyoutUtils} for the menus of videos. Adds an item that removes the older videos
+     * of the channel of the video from Watch later, to the menus of the videos of the Watch later playlist.
+     *
+     * @param videoId The video of the menu, not empty.
+     * @param sender  The button that opened the menu, such as the menu button of a video of the playlist.
+     */
+    public static int addWatchLaterFlyoutButton(Object flyoutPanel, int nextButtonIndex, String videoId,
+                                                @Nullable View sender) {
+        try {
+            if (!BULK_SELECT || AuthUtils.isNotLoggedIn() || sender == null || !isOnWatchLaterPage(sender)) {
+                return nextButtonIndex;
+            }
+            if (removeOlderIcon == null) {
+                removeOlderIcon = ResourceUtils.getDrawable(USE_EXPERIMENTAL_ICONS
+                        ? "yt_outline_experimental_circle_slash_vd_theme_24" : "yt_outline_trash_can_black_24");
+            }
+            return FlyoutUtils.addFlyoutButton(
+                    flyoutPanel,
+                    removeOlderIcon,
+                    str("morphe_feed_watch_later_menu_remove_older"),
+                    v -> {
+                        FlyoutUtils.dismissFlyout();
+                        BulkSelect.findOlderVideos(videoId);
+                    },
+                    nextButtonIndex
+            );
+        } catch (Exception ex) {
+            Logger.printException(() -> "addWatchLaterFlyoutButton failure", ex);
+            return nextButtonIndex;
+        }
+    }
+
     private static final class VideoCard {
         WeakReference<View> menuButtonRef = new WeakReference<>(null);
         final ThumbnailButtonContainer buttons = new ThumbnailButtonContainer();
