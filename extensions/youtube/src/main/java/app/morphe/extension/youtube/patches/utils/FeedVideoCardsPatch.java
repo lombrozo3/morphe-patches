@@ -306,6 +306,16 @@ public final class FeedVideoCardsPatch {
     }
 
     /**
+     * @return The video of the card that was found when the card was laid out, or null if it's not known,
+     *         or the card is a playlist or a mix.
+     */
+    @Nullable
+    public static String getCardVideoId(ComponentHost host) {
+        String videoId = cardVideoIds.get(host);
+        return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
+    }
+
+    /**
      * @return If the card is a live video, which has no like count yet and shows its number of viewers.
      */
     public static boolean isLiveCard(ComponentHost host) {
@@ -1821,6 +1831,7 @@ public final class FeedVideoCardsPatch {
                                 FeedViewCountPatch.onCardLaidOut(previous, null, null);
                             }
                             FeedViewCountPatch.onRowThumbnailLaidOut(previous, null);
+                            FeedVideoActionsPatch.onGridCardRemoved(previous);
                         }
                     }
                 }
@@ -1852,6 +1863,9 @@ public final class FeedVideoCardsPatch {
                     FeedEngagementCountsPatch.onCardLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId, null);
                     if (card == sideThumbnail) {
                         FeedViewCountPatch.onRowThumbnailLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId);
+                    } else if (card != root) {
+                        // A card of a row of a grid, such as on the Videos tab of a channel.
+                        FeedVideoActionsPatch.onGridCardLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId);
                     }
                 }
                 final String fullWidthCardVideoId = cards.isEmpty() ? cardVideoId : null;

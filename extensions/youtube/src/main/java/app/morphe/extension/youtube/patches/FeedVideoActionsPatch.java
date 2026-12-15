@@ -52,6 +52,7 @@ import com.google.protobuf.MessageLite;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -204,6 +205,14 @@ public final class FeedVideoActionsPatch {
 
     /** Root hosts that currently show a video. Used only on the main thread. */
     private static final Map<ComponentHost, VideoCard> cards = new WeakHashMap<>();
+    /**
+     * Cards of a row of a grid, which are inside a root host around the whole row, such as on the
+     * Videos tab of a channel on tablets and on some phones. They are found by {@link FeedVideoCardsPatch},
+     * and get their own buttons and touches. Used only on the main thread.
+     */
+    private static final Set<ComponentHost> gridCards = Collections.newSetFromMap(new WeakHashMap<>());
+    /** A card of a grid can be narrower than a full width card, such as two columns on a phone. */
+    private static final int MIN_GRID_CARD_WIDTH_DP = 120;
 
     private static WeakReference<ComponentHost> gestureHostRef = new WeakReference<>(null);
     private static WeakReference<ViewParent> disallowInterceptParentRef = new WeakReference<>(null);
@@ -681,6 +690,18 @@ public final class FeedVideoActionsPatch {
     }
 
     /**
+     * @return If the host is shaped like a video card: a full width card, or a card of a row of a grid.
+     */
+    private static boolean isCardShaped(ComponentHost host) {
+        if (!gridCards.contains(host)) {
+            return isVideoShaped(host);
+        }
+        final int width = host.getWidth();
+        return width >= dp(host, MIN_GRID_CARD_WIDTH_DP)
+                && host.getHeight() >= width * THUMBNAIL_RATIO + dp(host, MIN_DETAILS_HEIGHT_DP);
+    }
+
+    /**
      * @return If the view is where the menu button of a video is:
      *         small, below the thumbnail and at the end side.
      */
@@ -1099,7 +1120,7 @@ public final class FeedVideoActionsPatch {
         View menuButton = null;
         View sideThumbnail = null;
         // Posts with many images are shaped like a video, and show their images in a list that scrolls sideways.
-        if (isVideoShaped(host) && !FeedVideoCardsPatch.hasHorizontalList(host)) {
+        if (isCardShaped(host) && !FeedVideoCardsPatch.hasHorizontalList(host)) {
             String learned = getLearnedPattern(host);
             menuButton = findMenuButton(host, learned);
             // Until the menu button is learned, buttons are found only by their shape,
@@ -1108,7 +1129,7 @@ public final class FeedVideoActionsPatch {
                 menuButton = null;
             }
         }
-        if (menuButton == null) {
+        if (menuButton == null && !gridCards.contains(host)) {
             SideCard side = findSideCard(host);
             if (side != null) {
                 menuButton = side.menuButton();
@@ -1122,7 +1143,10 @@ public final class FeedVideoActionsPatch {
                 // the thumbnail, such as of the classic layout, is not mounted while only the
                 // thumbnail is shown, as when the card leaves the screen. The button is kept
                 // until the card is fully shown and still has no menu button.
-                if (card.buttons.added && isVideoShaped(host) && FeedVideoCardsPatch.scheduleScrollCheck(host)) {
+                final boolean gridCard = gridCards.contains(host);
+                ComponentHost scrollRoot = gridCard ? findRootHost(host) : host;
+                if (card.buttons.added && isCardShaped(host) && scrollRoot != null
+                        && FeedVideoCardsPatch.scheduleScrollCheck(scrollRoot)) {
                     return card;
                 }
                 card.buttons.remove();
@@ -1165,6 +1189,45 @@ public final class FeedVideoActionsPatch {
             }
         }
         return card;
+    }
+
+    /**
+     * Called when {@link FeedVideoCardsPatch} finds a card of a row of a grid, inside a root host around the
+     * whole row, such as on the Videos tab of a channel. The root host is not shaped like one video, so
+     * the card gets the buttons itself.
+     *
+     * @param videoId The video of the card, or null if it's not known or the card is a playlist.
+     */
+    public static void onGridCardLaidOut(ComponentHost card, @Nullable String videoId) {
+        if (!CARD_ACTIONS_ENABLED) {
+            return;
+        }
+        try {
+            gridCards.add(card);
+            VideoCard videoCard = cards.get(card);
+            if (videoCard != null && videoCard.buttons.added && videoId != null
+                    && !videoId.equals(videoCard.buttons.videoId)) {
+                // Litho reused the card for another video.
+                videoCard.buttons.remove();
+                cards.remove(card);
+            }
+            updateCard(card);
+        } catch (Exception ex) {
+            Logger.printException(() -> "onGridCardLaidOut failure", ex);
+        }
+    }
+
+    /**
+     * Called when a card of a row of a grid is no longer in its row, as Litho reuses the hosts.
+     */
+    public static void onGridCardRemoved(ComponentHost card) {
+        if (!gridCards.remove(card)) {
+            return;
+        }
+        VideoCard videoCard = cards.remove(card);
+        if (videoCard != null) {
+            videoCard.buttons.remove();
+        }
     }
 
     /**
@@ -1217,7 +1280,8 @@ public final class FeedVideoActionsPatch {
      * @return If the touch was handled and must not be given to the children.
      */
     public static boolean onComponentHostTouch(ComponentHost host, MotionEvent event) {
-        if (!ENABLED || dispatchingCancel || host.getParent() instanceof ComponentHost) {
+        if (!ENABLED || dispatchingCancel
+                || (host.getParent() instanceof ComponentHost && !gridCards.contains(host))) {
             return false;
         }
         try {
@@ -1376,6 +1440,11 @@ public final class FeedVideoActionsPatch {
                 handler.postDelayed(badgeLongPressRunnable, BADGE_LONG_PRESS_TIMEOUT_MS);
                 return true;
             }
+        }
+
+        if (gridCards.contains(host)) {
+            // The other gestures of a card of a grid are left to the app.
+            return false;
         }
 
         final boolean trackLongPress = LONG_PRESS_MENU && card != null && card.getMenuButton() != null;
@@ -1576,6 +1645,14 @@ public final class FeedVideoActionsPatch {
      */
     @Nullable
     private static String findCardVideoId(ComponentHost host) {
+        if (gridCards.contains(host)) {
+            // Found by FeedVideoCardsPatch when it found the cards of the row.
+            String gridVideoId = FeedVideoCardsPatch.getCardVideoId(host);
+            if (VideoInformation.isVideoId(gridVideoId)) {
+                return gridVideoId;
+            }
+            return FeedVideoCardsPatch.findVideoIdByDescription(host, false);
+        }
         String cardVideoId = FeedVideoCardsPatch.findVideoId(host);
         // The texts of a card that is not fully shown may not be drawn.
         return VideoInformation.isVideoId(cardVideoId)
