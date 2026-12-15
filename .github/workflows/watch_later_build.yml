@@ -3,7 +3,7 @@ name: Watch later build
 # Puts the Watch later changes of the feat/watch-later-bulk-select branch on the latest
 # official Morphe patches, builds them, and publishes the patch bundle as a release of this fork.
 #
-# Runs every Monday, and when "Run workflow" is pressed on the Actions tab. A scheduled run
+# Runs every day, and when "Run workflow" is pressed on the Actions tab. A scheduled run
 # that finds no new Morphe version does nothing.
 #
 # If the changes clash with new Morphe code, the run fails and nothing is published.
@@ -11,8 +11,8 @@ name: Watch later build
 
 on:
   schedule:
-    # Mondays at 02:17 UTC (09:17 in Bangkok).
-    - cron: '17 2 * * 1'
+    # Every day at 02:17 UTC (09:17 in Bangkok).
+    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
       force:
