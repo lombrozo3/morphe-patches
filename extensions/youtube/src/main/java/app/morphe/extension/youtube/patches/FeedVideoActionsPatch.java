@@ -2193,8 +2193,8 @@ public final class FeedVideoActionsPatch {
                 default -> {
                 }
             }
-            final List<String> videoIds = result.videoIds();
-            if (videoIds.isEmpty()) {
+            final List<OlderChannelVideosRequest.Video> videos = result.videos();
+            if (videos.isEmpty()) {
                 Utils.showSnackbarShort(str("morphe_feed_watch_later_older_none"));
                 return;
             }
@@ -2204,10 +2204,33 @@ public final class FeedVideoActionsPatch {
             }
             String channel = result.channelName().isEmpty()
                     ? str("morphe_feed_watch_later_older_this_channel") : result.channelName();
+
+            // Every video is ticked, and the ones to keep are unticked.
+            final int count = videos.size();
+            CharSequence[] items = new CharSequence[count];
+            final boolean[] checked = new boolean[count];
+            for (int i = 0; i < count; i++) {
+                OlderChannelVideosRequest.Video video = videos.get(i);
+                String title = video.title().isEmpty() ? video.videoId() : video.title();
+                items[i] = video.info().isEmpty() ? title : title + "\n" + video.info();
+                checked[i] = true;
+            }
             new AlertDialog.Builder(activity)
-                    .setTitle(str("morphe_feed_watch_later_bulk_confirm_title"))
-                    .setMessage(str("morphe_feed_watch_later_older_confirm_message", videoIds.size(), channel))
-                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> remove(videoIds))
+                    .setTitle(str("morphe_feed_watch_later_older_list_title", count, channel))
+                    .setMultiChoiceItems(items, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> {
+                        List<String> videoIds = new ArrayList<>();
+                        for (int i = 0; i < count; i++) {
+                            if (checked[i]) {
+                                videoIds.add(videos.get(i).videoId());
+                            }
+                        }
+                        if (videoIds.isEmpty()) {
+                            Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_none_selected"));
+                        } else {
+                            remove(videoIds);
+                        }
+                    })
                     .setNegativeButton(android.R.string.cancel, null)
                     .show();
         }

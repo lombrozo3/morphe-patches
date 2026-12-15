@@ -44,10 +44,18 @@ public final class OlderChannelVideosRequest {
     }
 
     /**
-     * @param channelName Name of the channel, or an empty string if it's not known.
-     * @param videoIds    Older videos of the channel in Watch later, newest first.
+     * @param title Title of the video, or an empty string if it's not known.
+     * @param info  What is shown below the title in the playlist, such as when it was uploaded,
+     *              or an empty string.
      */
-    public record Result(Status status, String channelName, List<String> videoIds) {
+    public record Video(String videoId, String title, String info) {
+    }
+
+    /**
+     * @param channelName Name of the channel, or an empty string if it's not known.
+     * @param videos      Older videos of the channel in Watch later, newest first.
+     */
+    public record Result(Status status, String channelName, List<Video> videos) {
     }
 
     /** The id of a channel is "UC" and 22 characters. Its uploads playlist is "UU" and the same characters. */
@@ -57,6 +65,31 @@ public final class OlderChannelVideosRequest {
     private OlderChannelVideosRequest() {
     }
 
+    /**
+     * @return The text of a text object of a response, which is a simple text or runs of texts.
+     */
+    private static String getText(@Nullable JSONObject text) {
+        if (text == null) {
+            return "";
+        }
+        String simpleText = text.optString("simpleText");
+        if (!simpleText.isEmpty()) {
+            return simpleText;
+        }
+        JSONArray runs = text.optJSONArray("runs");
+        if (runs == null) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0, length = runs.length(); i < length; i++) {
+            JSONObject run = runs.optJSONObject(i);
+            if (run != null) {
+                builder.append(run.optString("text"));
+            }
+        }
+        return builder.toString();
+    }
+
     public static Result fetch(String watchLaterPlaylistId, String videoId, Map<String, String> requestHeader) {
         Utils.verifyOffMainThread();
         final long startTime = System.currentTimeMillis();
@@ -64,6 +97,7 @@ public final class OlderChannelVideosRequest {
             // Channel id and name of each video of Watch later.
             Map<String, String> videoChannels = new HashMap<>();
             Map<String, String> channelNames = new HashMap<>();
+            Map<String, Video> videos = new HashMap<>();
             GetPlaylistItemsRequest.PagesResult watchLater = GetPlaylistItemsRequest.fetchPages(
                     PlaylistRoutes.BROWSE_PLAYLIST_VIDEO_CHANNELS, watchLaterPlaylistId, requestHeader,
                     (response, page) -> {
@@ -89,6 +123,8 @@ public final class OlderChannelVideosRequest {
                             String channelId = browse == null ? "" : browse.optString("browseId");
                             if (channelId.startsWith(CHANNEL_ID_PREFIX)) {
                                 videoChannels.put(id, channelId);
+                                videos.put(id, new Video(id, getText(renderer.optJSONObject("title")),
+                                        getText(renderer.optJSONObject("videoInfo"))));
                                 channelNames.put(channelId, run.optString("text"));
                             }
                         }
@@ -117,7 +153,7 @@ public final class OlderChannelVideosRequest {
 
             final String uploadsPlaylistId = UPLOADS_PLAYLIST_PREFIX + channelId.substring(CHANNEL_ID_PREFIX.length());
             final boolean[] foundVideo = {false};
-            List<String> older = new ArrayList<>();
+            List<Video> older = new ArrayList<>();
             GetPlaylistItemsRequest.PagesResult uploads = GetPlaylistItemsRequest.fetchPages(
                     PlaylistRoutes.BROWSE_PLAYLIST_VIDEO_IDS, uploadsPlaylistId, requestHeader,
                     (response, page) -> {
@@ -130,7 +166,7 @@ public final class OlderChannelVideosRequest {
                                 if (id.equals(videoId)) {
                                     foundVideo[0] = true;
                                 } else if (remaining.remove(id) && foundVideo[0]) {
-                                    older.add(id);
+                                    older.add(videos.get(id));
                                 }
                             }
                         }

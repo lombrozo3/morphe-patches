@@ -220,7 +220,7 @@ Export folder: %s"</string>
     <string name="morphe_feed_watch_later_older_failed">Could not load Watch later or the uploads of the channel</string>
     <string name="morphe_feed_watch_later_older_unknown">The upload order of this video is not known</string>
     <string name="morphe_feed_watch_later_older_this_channel">this channel</string>
-    <string name="morphe_feed_watch_later_older_confirm_message">%1$s videos of %2$s uploaded before this one will be removed from Watch later</string>
+    <string name="morphe_feed_watch_later_older_list_title">Remove %1$s older videos of %2$s from Watch later?</string>
     <string name="morphe_feed_watch_later_bulk_selected">%s selected</string>
     <string name="morphe_feed_watch_later_bulk_select_all">Select all</string>
     <string name="morphe_feed_watch_later_bulk_remove">Remove</string>

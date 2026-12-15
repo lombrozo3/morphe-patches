@@ -87,13 +87,13 @@ public final class PlaylistRoutes {
     ).compile();
 
     private static final String PLAYLIST_VIDEO_CHANNEL_FIELDS =
-            "contents.playlistVideoRenderer(videoId,setVideoId,shortBylineText.runs(text,navigationEndpoint.browseEndpoint.browseId))"
+            "contents.playlistVideoRenderer(videoId,setVideoId,title,videoInfo,shortBylineText.runs(text,navigationEndpoint.browseEndpoint.browseId))"
                     + ",continuations";
     private static final String PLAYLIST_VIDEO_CHANNEL_LIST_FIELDS =
             "playlistVideoListRenderer(" + PLAYLIST_VIDEO_CHANNEL_FIELDS + ")";
 
     /**
-     * The ids of the videos of a playlist, with the name and the id of the channel of each video.
+     * The ids and titles of the videos of a playlist, with the name and the id of the channel of each video.
      */
     public static final Route.CompiledRoute BROWSE_PLAYLIST_VIDEO_CHANNELS = new Route(
             Route.Method.POST,
