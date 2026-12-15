@@ -78,6 +78,7 @@ import app.morphe.extension.youtube.patches.queue.NativePlaylistQueuePatch;
 import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
 import app.morphe.extension.youtube.patches.utils.requests.GetPlaylistItemsRequest;
+import app.morphe.extension.youtube.patches.utils.requests.OlderChannelVideosRequest;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.NavigationBar;
 
@@ -1949,6 +1950,13 @@ public final class FeedVideoActionsPatch {
         if (BULK_SELECT && BulkSelect.handleTap(videoId, saveToPlaylist)) {
             return;
         }
+        runVideoCommand(videoId, saveToPlaylist);
+    }
+
+    /**
+     * @param saveToPlaylist Opens Save to playlist, otherwise the video is saved to or removed from Watch later.
+     */
+    private static void runVideoCommand(String videoId, boolean saveToPlaylist) {
 
         final boolean saved = savedVideos.containsKey(videoId);
         Logger.printDebug(() -> (saveToPlaylist ? "Opening Save to playlist: "
@@ -2118,9 +2126,90 @@ public final class FeedVideoActionsPatch {
                 return true;
             }
             if (longPress && saved) {
-                return start(videoId);
+                return showMenu(videoId);
             }
             return false;
+        }
+
+        /**
+         * The menu of a saved video, shown by tapping and holding its check mark.
+         *
+         * @return If the menu is shown.
+         */
+        private static boolean showMenu(String videoId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return false;
+            }
+            String[] items = {
+                    str("morphe_feed_watch_later_menu_remove_older"),
+                    str("morphe_feed_watch_later_menu_select"),
+                    str("morphe_feed_watch_later_menu_save_to_playlist"),
+            };
+            new AlertDialog.Builder(activity)
+                    .setItems(items, (dialog, which) -> {
+                        try {
+                            switch (which) {
+                                case 0 -> findOlderVideos(videoId);
+                                case 1 -> start(videoId);
+                                default -> runVideoCommand(videoId, true);
+                            }
+                        } catch (Exception ex) {
+                            Logger.printException(() -> "Watch later menu failure", ex);
+                        }
+                    })
+                    .show();
+            return true;
+        }
+
+        /**
+         * Finds the videos of Watch later that the channel of the video uploaded before it,
+         * and asks to remove them.
+         */
+        private static void findOlderVideos(String videoId) {
+            if (AuthUtils.isNotLoggedIn()) {
+                return;
+            }
+            Utils.showSnackbarShort(str("morphe_feed_watch_later_older_finding"));
+            final Map<String, String> requestHeader = AuthUtils.getRequestHeader();
+            final String playlistId = getSavedVideosPlaylistId();
+            Utils.runOnBackgroundThread(() -> {
+                OlderChannelVideosRequest.Result result =
+                        OlderChannelVideosRequest.fetch(playlistId, videoId, requestHeader);
+                Utils.runOnMainThread(() -> onOlderVideosFound(result));
+            });
+        }
+
+        private static void onOlderVideosFound(OlderChannelVideosRequest.Result result) {
+            switch (result.status()) {
+                case FAILED -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_failed"));
+                    return;
+                }
+                case CHANNEL_NOT_FOUND, VIDEO_NOT_IN_UPLOADS -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_unknown"));
+                    return;
+                }
+                default -> {
+                }
+            }
+            final List<String> videoIds = result.videoIds();
+            if (videoIds.isEmpty()) {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_older_none"));
+                return;
+            }
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            String channel = result.channelName().isEmpty()
+                    ? str("morphe_feed_watch_later_older_this_channel") : result.channelName();
+            new AlertDialog.Builder(activity)
+                    .setTitle(str("morphe_feed_watch_later_bulk_confirm_title"))
+                    .setMessage(str("morphe_feed_watch_later_older_confirm_message", videoIds.size(), channel))
+                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> remove(videoIds))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
         }
 
         private static boolean start(String videoId) {
