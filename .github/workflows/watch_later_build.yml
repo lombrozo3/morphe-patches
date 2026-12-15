@@ -1,0 +1,137 @@
+name: Watch later build
+
+# Puts the Watch later changes of the feat/watch-later-bulk-select branch on the latest
+# official Morphe patches, builds them, and publishes the patch bundle as a release of this fork.
+#
+# Runs every Monday, and when "Run workflow" is pressed on the Actions tab. A scheduled run
+# that finds no new Morphe version does nothing.
+#
+# If the changes clash with new Morphe code, the run fails and nothing is published.
+# The branch then needs updating by hand. Nothing is ever pushed to the branches.
+
+on:
+  schedule:
+    # Mondays at 02:17 UTC (09:17 in Bangkok).
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even if Morphe has not changed since the last release'
+        type: boolean
+        default: false
+
+env:
+  CHANGES_BRANCH: feat/watch-later-bulk-select
+  UPSTREAM_REPO: MorpheApp/morphe-patches
+  UPSTREAM_BRANCH: main
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    permissions:
+      # Creates the releases.
+      contents: write
+      # settings.gradle.kts reads GitHub Packages with this token.
+      packages: read
+    steps:
+      - name: Checkout the Watch later changes
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CHANGES_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Put the changes on the latest Morphe
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          changes=$(git rev-parse HEAD)
+          git fetch --no-tags "https://github.com/$UPSTREAM_REPO.git" "$UPSTREAM_BRANCH"
+          upstream=$(git rev-parse FETCH_HEAD)
+          base=$(git merge-base "$changes" "$upstream")
+
+          if ! git rebase --onto "$upstream" "$base"; then
+            git rebase --abort || true
+            echo "::error::The Watch later changes clash with new Morphe code. The branch $CHANGES_BRANCH needs updating by hand."
+            exit 1
+          fi
+
+          version=$(sed -n 's/^version = //p' gradle.properties)
+          tag="watch-later-v$version-${upstream:0:7}-${changes:0:7}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            if [ "$FORCE" != "true" ]; then
+              echo "Already released as $tag. Nothing to do."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            tag="$tag-run$GITHUB_RUN_NUMBER"
+          fi
+
+          {
+            echo "skip=false"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "upstream=$upstream"
+            echo "changes=$changes"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Java
+        if: steps.sync.outputs.skip == 'false'
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Gradle
+        if: steps.sync.outputs.skip == 'false'
+        uses: burrunan/gradle-cache-action@v3
+
+      - name: Check string resources
+        if: steps.sync.outputs.skip == 'false'
+        run: |
+          chmod +x gradlew
+          ./gradlew :patches:checkStringResources --no-daemon
+
+      - name: Test
+        if: steps.sync.outputs.skip == 'false'
+        timeout-minutes: 30
+        run: ./gradlew :patches:test :extensions:youtube:testDebugUnitTest --no-daemon
+
+      # buildAndroid adds DEX to the jar in place, so Android packaging runs last.
+      - name: Build Android bundle
+        if: steps.sync.outputs.skip == 'false'
+        run: ./gradlew :patches:buildAndroid -PpatchesName="Morphe with Watch later" --no-daemon
+
+      - name: Publish release
+        if: steps.sync.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.sync.outputs.tag }}
+          VERSION: ${{ steps.sync.outputs.version }}
+          UPSTREAM: ${{ steps.sync.outputs.upstream }}
+          CHANGES: ${{ steps.sync.outputs.changes }}
+        run: |
+          shopt -s nullglob
+          files=(patches/build/libs/*.mpp)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No .mpp patch bundle was built."
+            exit 1
+          fi
+          notes="Morphe patches $VERSION with the Watch later changes.
+
+          Built from Morphe commit $UPSTREAM_REPO@${UPSTREAM:0:7} and the changes of $CHANGES_BRANCH (${CHANGES:0:7}).
+
+          In Morphe Manager, replace the previous Morphe with Watch later source with this .mpp file, then patch YouTube again."
+          # The release points to the commit of the changes, which is in this fork.
+          gh release create "$TAG" "${files[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$CHANGES" \
+            --title "Morphe $VERSION with Watch later" \
+            --notes "$notes" \
+            --latest
