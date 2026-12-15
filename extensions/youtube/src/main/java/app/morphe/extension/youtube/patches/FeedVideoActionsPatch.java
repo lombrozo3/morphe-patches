@@ -2166,17 +2166,39 @@ public final class FeedVideoActionsPatch {
          * Finds the videos of Watch later that the channel of the video uploaded before it,
          * and asks to remove them.
          */
+        /** Counts the searches, so a canceled search does not show its videos. */
+        private static int olderVideosSearch;
+
         private static void findOlderVideos(String videoId) {
             if (AuthUtils.isNotLoggedIn()) {
                 return;
             }
-            Utils.showSnackbarShort(str("morphe_feed_watch_later_older_finding"));
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            final int search = ++olderVideosSearch;
+            final AlertDialog loader = WatchLaterOlderVideosDialog.showLoader(activity, () -> {
+                if (olderVideosSearch == search) {
+                    olderVideosSearch++;
+                }
+            });
             final Map<String, String> requestHeader = AuthUtils.getRequestHeader();
             final String playlistId = getSavedVideosPlaylistId();
             Utils.runOnBackgroundThread(() -> {
                 OlderChannelVideosRequest.Result result =
                         OlderChannelVideosRequest.fetch(playlistId, videoId, requestHeader);
-                Utils.runOnMainThread(() -> onOlderVideosFound(result));
+                Utils.runOnMainThread(() -> {
+                    if (olderVideosSearch != search) {
+                        return; // Canceled.
+                    }
+                    try {
+                        loader.dismiss();
+                    } catch (Exception ex) {
+                        Logger.printDebug(() -> "Loader already closed", ex);
+                    }
+                    onOlderVideosFound(result);
+                });
             });
         }
 
@@ -2204,35 +2226,9 @@ public final class FeedVideoActionsPatch {
             }
             String channel = result.channelName().isEmpty()
                     ? str("morphe_feed_watch_later_older_this_channel") : result.channelName();
-
-            // Every video is ticked, and the ones to keep are unticked.
-            final int count = videos.size();
-            CharSequence[] items = new CharSequence[count];
-            final boolean[] checked = new boolean[count];
-            for (int i = 0; i < count; i++) {
-                OlderChannelVideosRequest.Video video = videos.get(i);
-                String title = video.title().isEmpty() ? video.videoId() : video.title();
-                items[i] = video.info().isEmpty() ? title : title + "\n" + video.info();
-                checked[i] = true;
-            }
-            new AlertDialog.Builder(activity)
-                    .setTitle(str("morphe_feed_watch_later_older_list_title", count, channel))
-                    .setMultiChoiceItems(items, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
-                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> {
-                        List<String> videoIds = new ArrayList<>();
-                        for (int i = 0; i < count; i++) {
-                            if (checked[i]) {
-                                videoIds.add(videos.get(i).videoId());
-                            }
-                        }
-                        if (videoIds.isEmpty()) {
-                            Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_none_selected"));
-                        } else {
-                            remove(videoIds);
-                        }
-                    })
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show();
+            WatchLaterOlderVideosDialog.showList(activity,
+                    str("morphe_feed_watch_later_older_list_title", videos.size(), channel),
+                    videos, BulkSelect::remove);
         }
 
         private static boolean start(String videoId) {

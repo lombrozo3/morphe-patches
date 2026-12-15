@@ -221,6 +221,9 @@ Export folder: %s"</string>
     <string name="morphe_feed_watch_later_older_unknown">The upload order of this video is not known</string>
     <string name="morphe_feed_watch_later_older_this_channel">this channel</string>
     <string name="morphe_feed_watch_later_older_list_title">Remove %1$s older videos of %2$s from Watch later?</string>
+    <string name="morphe_feed_watch_later_older_remove_count">Remove %s</string>
+    <string name="morphe_feed_watch_later_older_tick_all">Tick all</string>
+    <string name="morphe_feed_watch_later_older_untick_all">Untick all</string>
     <string name="morphe_feed_watch_later_bulk_selected">%s selected</string>
     <string name="morphe_feed_watch_later_bulk_select_all">Select all</string>
     <string name="morphe_feed_watch_later_bulk_remove">Remove</string>
