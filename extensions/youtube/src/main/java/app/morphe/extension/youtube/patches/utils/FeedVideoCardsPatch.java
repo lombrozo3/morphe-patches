@@ -309,6 +309,16 @@ public final class FeedVideoCardsPatch {
      * @return The video of the card that was found when the card was laid out, or null if it's not known,
      *         or the card is a playlist or a mix.
      */
+    /**
+     * @return The video of a card of a row of a grid, found by the texts the card shows,
+     *         or null if it's not known yet, or the card is a playlist or a mix.
+     */
+    @Nullable
+    public static String findGridCardVideoId(ComponentHost card) {
+        String videoId = findVideoId(card, card);
+        return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
+    }
+
     @Nullable
     public static String getCardVideoId(ComponentHost host) {
         String videoId = cardVideoIds.get(host);

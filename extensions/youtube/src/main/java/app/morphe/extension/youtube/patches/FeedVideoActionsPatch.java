@@ -213,6 +213,15 @@ public final class FeedVideoActionsPatch {
     private static final Set<ComponentHost> gridCards = Collections.newSetFromMap(new WeakHashMap<>());
     /** A card of a grid can be narrower than a full width card, such as two columns on a phone. */
     private static final int MIN_GRID_CARD_WIDTH_DP = 120;
+    /**
+     * The menu button of a card of a grid, such as the "..." button on the Videos tab of a channel,
+     * is next to the title, a little further from the edge of the narrower card.
+     */
+    private static final float GRID_MENU_BUTTON_MIN_CENTER_X = 0.7f;
+    /** Hosts around the cards of a row of a grid that are searched for the cards. */
+    private static final int MAX_GRID_ROW_DEPTH = 6;
+    /** Height of the texts of a card of a grid below its thumbnail, at most. */
+    private static final int MAX_GRID_CARD_DETAILS_DP = 220;
 
     private static WeakReference<ComponentHost> gestureHostRef = new WeakReference<>(null);
     private static WeakReference<ViewParent> disallowInterceptParentRef = new WeakReference<>(null);
@@ -693,12 +702,7 @@ public final class FeedVideoActionsPatch {
      * @return If the host is shaped like a video card: a full width card, or a card of a row of a grid.
      */
     private static boolean isCardShaped(ComponentHost host) {
-        if (!gridCards.contains(host)) {
-            return isVideoShaped(host);
-        }
-        final int width = host.getWidth();
-        return width >= dp(host, MIN_GRID_CARD_WIDTH_DP)
-                && host.getHeight() >= width * THUMBNAIL_RATIO + dp(host, MIN_DETAILS_HEIGHT_DP);
+        return gridCards.contains(host) ? isGridCardShaped(host) : isVideoShaped(host);
     }
 
     /**
@@ -719,9 +723,10 @@ public final class FeedVideoActionsPatch {
         final int max = dp(root, MENU_BUTTON_MAX_DP);
         final int width = root.getWidth();
         // The channel avatar has the same size, at the start side.
+        final float minCenterX = gridCards.contains(root) ? GRID_MENU_BUTTON_MIN_CENTER_X : MENU_BUTTON_MIN_CENTER_X;
         final boolean atEndSide = ViewDirection.isRightToLeft(root)
-                ? rect.centerX() <= width * (1 - MENU_BUTTON_MIN_CENTER_X)
-                : rect.centerX() >= width * MENU_BUTTON_MIN_CENTER_X;
+                ? rect.centerX() <= width * (1 - minCenterX)
+                : rect.centerX() >= width * minCenterX;
         if (rect.width() < min || rect.width() > max || rect.height() < min || rect.height() > max || !atEndSide) {
             return false;
         }
@@ -1128,6 +1133,20 @@ public final class FeedVideoActionsPatch {
             if (menuButton != null && learned.isEmpty() && !hasVideoBadge(host)) {
                 menuButton = null;
             }
+            // The menu button of a card of a grid can have another description than the one learned
+            // on the full width cards, so it's found by its shape, on a card with a duration.
+            if (menuButton == null && !learned.isEmpty() && gridCards.contains(host) && hasVideoBadge(host)) {
+                menuButton = findMenuButton(host, "");
+            }
+        }
+        if (menuButton == null && !gridCards.contains(host) && !(host.getParent() instanceof ComponentHost)
+                && updateGridRow(host)) {
+            // The root host is a row of a grid, whose cards got the buttons.
+            VideoCard rowCard = cards.remove(host);
+            if (rowCard != null) {
+                rowCard.buttons.remove();
+            }
+            return null;
         }
         if (menuButton == null && !gridCards.contains(host)) {
             SideCard side = findSideCard(host);
@@ -1189,6 +1208,62 @@ public final class FeedVideoActionsPatch {
             }
         }
         return card;
+    }
+
+    /**
+     * Finds the cards of a row of a grid in a root host, such as on the Videos tab of a channel,
+     * whose root host is around the whole row, and gives each card its buttons.
+     * {@link FeedVideoCardsPatch} also finds such cards, but only cards as wide as a full width card.
+     *
+     * @return If the root host is a row of at least two cards.
+     */
+    private static boolean updateGridRow(ComponentHost root) {
+        if (FeedVideoCardsPatch.hasHorizontalList(root) || FeedVideoCardsPatch.isInDialog(root)) {
+            return false;
+        }
+        ComponentHost row = root;
+        for (int depth = 0; depth < MAX_GRID_ROW_DEPTH; depth++) {
+            ComponentHost single = null;
+            int hosts = 0;
+            for (int i = 0, count = row.getChildCount(); i < count; i++) {
+                if (row.getChildAt(i) instanceof ComponentHost child && child.getVisibility() == View.VISIBLE) {
+                    single = child;
+                    hosts++;
+                }
+            }
+            if (hosts != 1) {
+                break;
+            }
+            row = single;
+        }
+
+        List<ComponentHost> rowCards = new ArrayList<>();
+        for (int i = 0, count = row.getChildCount(); i < count; i++) {
+            // Only videos, which show a duration or a live badge, unlike Shorts, playlists and posts.
+            if (row.getChildAt(i) instanceof ComponentHost child && child.getVisibility() == View.VISIBLE
+                    && isGridCardShaped(child) && hasVideoBadge(child)) {
+                rowCards.add(child);
+            }
+        }
+        if (rowCards.size() < 2) {
+            return false;
+        }
+
+        for (ComponentHost rowCard : rowCards) {
+            if (gridCards.add(rowCard)) {
+                Logger.printDebug(() -> "Found a card of a grid row of " + rowCards.size() + " cards");
+            }
+            updateCard(rowCard);
+        }
+        return true;
+    }
+
+    private static boolean isGridCardShaped(ComponentHost host) {
+        final int width = host.getWidth();
+        return width >= dp(host, MIN_GRID_CARD_WIDTH_DP)
+                && host.getHeight() >= width * THUMBNAIL_RATIO + dp(host, MIN_DETAILS_HEIGHT_DP)
+                // Not taller than a 16:9 thumbnail with its texts, unlike Shorts.
+                && host.getHeight() <= width * THUMBNAIL_RATIO + dp(host, MAX_GRID_CARD_DETAILS_DP);
     }
 
     /**
@@ -1648,6 +1723,9 @@ public final class FeedVideoActionsPatch {
         if (gridCards.contains(host)) {
             // Found by FeedVideoCardsPatch when it found the cards of the row.
             String gridVideoId = FeedVideoCardsPatch.getCardVideoId(host);
+            if (!VideoInformation.isVideoId(gridVideoId)) {
+                gridVideoId = FeedVideoCardsPatch.findGridCardVideoId(host);
+            }
             if (VideoInformation.isVideoId(gridVideoId)) {
                 return gridVideoId;
             }
