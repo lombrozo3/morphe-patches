@@ -233,6 +233,18 @@ public final class VideoActionButtonsFilter extends Filter {
                         Settings.HIDE_HYPE_BUTTON,
                         "yt_outline_experimental_hype",
                         "yt_outline_star_shooting"
+                ),
+                // Also removed from the element of the action bar by hideActionButtons, but that hook
+                // does not get the action bar when the server sends it as an inline resource.
+                new ByteArrayFilterGroup(
+                        Settings.HIDE_REPORT_BUTTON,
+                        "yt_outline_experimental_flag",
+                        "yt_outline_flag"
+                ),
+                new ByteArrayFilterGroup(
+                        Settings.HIDE_THANKS_BUTTON,
+                        "yt_outline_experimental_dollar_sign_heart",
+                        "yt_outline_dollar_sign_heart"
                 )
         );
     }
