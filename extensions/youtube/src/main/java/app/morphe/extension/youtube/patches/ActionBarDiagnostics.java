@@ -17,6 +17,10 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.WireFormat;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +53,13 @@ public final class ActionBarDiagnostics {
     private static final int ELEMENT_TEXT_LENGTH = 220;
     private static final int PATH_LENGTH = 260;
 
+    private static final int MAX_DUMP_DEPTH = 7;
+    private static final int MAX_DUMP_LINES = 160;
+    private static final int STRING_SNIPPET_LENGTH = 48;
+    /** The structure of the last action bar element, field numbers and sizes. */
+    @Nullable
+    private static volatile String actionBarDump;
+
     private static final AtomicInteger elementCount = new AtomicInteger();
     private static final List<String> elements = new ArrayList<>();
     private static final Set<String> filterEntries = new LinkedHashSet<>();
@@ -77,6 +88,23 @@ public final class ActionBarDiagnostics {
                 ElementModel elementModel = Element.parseFrom(bytes).getType().getComponentType().getModel();
                 model = "actionBarModel=" + elementModel.hasVideoActionBarModel()
                         + " lockupActionBar=" + elementModel.getLockupModel().getViewModel().hasVideoActionBarViewModel();
+                if (elementModel.hasVideoActionBarModel()) {
+                    var data = elementModel.getVideoActionBarModel().getVideoActionBarData();
+                    StringBuilder dump = new StringBuilder();
+                    dump.append("declared actions: ").append(data.getActionsCount()).append('\n');
+                    for (var action : data.getActionsList()) {
+                        var content = action.getContent();
+                        dump.append("  button=").append(content.hasButton())
+                                .append(" save=").append(content.hasSaveButton())
+                                .append(" like=").append(content.hasLikeDislikeButtons() || content.hasLikeButton())
+                                .append(" download=").append(content.hasDownloadButton())
+                                .append(" overflow=").append(content.hasOverflow()).append('\n');
+                    }
+                    dump.append("videoActionBarModel fields:\n");
+                    int[] lines = {0};
+                    dumpMessage(elementModel.getVideoActionBarModel().toByteString(), 1, dump, lines);
+                    actionBarDump = dump.toString();
+                }
             } catch (Exception ex) {
                 model = "parse failed: " + ex.getClass().getSimpleName();
             }
@@ -111,6 +139,92 @@ public final class ActionBarDiagnostics {
         }
     }
 
+    /**
+     * Writes the field numbers, wire types and sizes of a message, and the fields in its fields
+     * that are messages too, with a part of the fields that are text.
+     */
+    private static void dumpMessage(ByteString bytes, int depth, StringBuilder out, int[] lines) {
+        try {
+            CodedInputStream input = bytes.newCodedInput();
+            while (!input.isAtEnd() && lines[0] < MAX_DUMP_LINES) {
+                final int tag = input.readTag();
+                if (tag == 0) {
+                    break;
+                }
+                final int number = WireFormat.getTagFieldNumber(tag);
+                final int wireType = WireFormat.getTagWireType(tag);
+                String indent = new String(new char[depth * 2]).replace('\0', ' ');
+                switch (wireType) {
+                    case WireFormat.WIRETYPE_VARINT -> {
+                        out.append(indent).append(number).append(": varint ").append(input.readInt64()).append('\n');
+                        lines[0]++;
+                    }
+                    case WireFormat.WIRETYPE_FIXED64 -> {
+                        input.readFixed64();
+                        out.append(indent).append(number).append(": fixed64\n");
+                        lines[0]++;
+                    }
+                    case WireFormat.WIRETYPE_FIXED32 -> {
+                        input.readFixed32();
+                        out.append(indent).append(number).append(": fixed32\n");
+                        lines[0]++;
+                    }
+                    case WireFormat.WIRETYPE_LENGTH_DELIMITED -> {
+                        ByteString field = input.readBytes();
+                        String text = field.toString(java.nio.charset.StandardCharsets.ISO_8859_1);
+                        boolean isText = isPrintable(text);
+                        out.append(indent).append(number).append(": len=").append(field.size());
+                        if (isText) {
+                            out.append(" \"").append(text, 0, Math.min(text.length(), STRING_SNIPPET_LENGTH)).append('"');
+                        }
+                        out.append('\n');
+                        lines[0]++;
+                        if (!isText && depth < MAX_DUMP_DEPTH && isMessage(field)) {
+                            dumpMessage(field, depth + 1, out, lines);
+                        }
+                    }
+                    default -> {
+                        out.append(indent).append(number).append(": wire type ").append(wireType).append('\n');
+                        return;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            out.append("  dump failed: ").append(ex.getClass().getSimpleName()).append('\n');
+        }
+    }
+
+    private static boolean isPrintable(String text) {
+        if (text.isEmpty()) {
+            return false;
+        }
+        for (int i = 0, length = text.length(); i < length; i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c >= 0x7F) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return If the bytes read as a whole message, which most text and other bytes do not.
+     */
+    private static boolean isMessage(ByteString bytes) {
+        try {
+            CodedInputStream input = bytes.newCodedInput();
+            while (!input.isAtEnd()) {
+                final int tag = input.readTag();
+                if (tag == 0 || WireFormat.getTagFieldNumber(tag) == 0 || !input.skipField(tag)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     private static String printable(String text, int maxLength) {
         StringBuilder builder = new StringBuilder();
         boolean lastDot = false;
@@ -139,6 +253,9 @@ public final class ActionBarDiagnostics {
                 report.append(entry).append('\n');
             }
         }
+        report.append("\n== Action bar structure ==\n");
+        String dump = actionBarDump;
+        report.append(dump == null ? "(none)\n" : dump);
         report.append("\n== Litho filter, action bar components ==\n");
         synchronized (filterEntries) {
             if (filterEntries.isEmpty()) {
