@@ -49,10 +49,19 @@ public final class ActionBarDiagnostics {
             "id.elements.button",
     };
     private static final int MAX_ELEMENTS = 10;
-    private static final int MAX_FILTER_ENTRIES = 30;
+    private static final int MAX_FILTER_ENTRIES = 40;
     private static final int ELEMENT_TEXT_LENGTH = 220;
-    private static final int PATH_LENGTH = 260;
+    private static final int PATH_LENGTH = 170;
 
+    /** Texts whose field number paths are found in the action bar element. */
+    private static final String[] PATH_MARKERS = {
+            "yt_outline_experimental_flag",
+            "dollar_sign_heart",
+            "id.video.add_to",
+            "yt_outline_experimental_share",
+    };
+    private static final int MAX_PATH_DEPTH = 16;
+    private static final int MAX_PATHS_PER_MARKER = 4;
     private static final int MAX_DUMP_DEPTH = 7;
     private static final int MAX_DUMP_LINES = 160;
     private static final int STRING_SNIPPET_LENGTH = 48;
@@ -91,6 +100,19 @@ public final class ActionBarDiagnostics {
                 if (elementModel.hasVideoActionBarModel()) {
                     var data = elementModel.getVideoActionBarModel().getVideoActionBarData();
                     StringBuilder dump = new StringBuilder();
+                    dump.append("Paths of the texts in the element (field numbers from the element):\n");
+                    ByteString elementBytes = ByteString.copyFrom(bytes);
+                    for (String marker : PATH_MARKERS) {
+                        List<String> paths = new ArrayList<>();
+                        findPaths(elementBytes, marker, "", 0, paths);
+                        dump.append(marker).append(":\n");
+                        if (paths.isEmpty()) {
+                            dump.append("  (not found)\n");
+                        }
+                        for (String path : paths) {
+                            dump.append("  ").append(path).append('\n');
+                        }
+                    }
                     dump.append("declared actions: ").append(data.getActionsCount()).append('\n');
                     for (var action : data.getActionsList()) {
                         var content = action.getContent();
@@ -100,9 +122,6 @@ public final class ActionBarDiagnostics {
                                 .append(" download=").append(content.hasDownloadButton())
                                 .append(" overflow=").append(content.hasOverflow()).append('\n');
                     }
-                    dump.append("videoActionBarModel fields:\n");
-                    int[] lines = {0};
-                    dumpMessage(elementModel.getVideoActionBarModel().toByteString(), 1, dump, lines);
                     actionBarDump = dump.toString();
                 }
             } catch (Exception ex) {
@@ -125,10 +144,23 @@ public final class ActionBarDiagnostics {
      * Called by the Litho filter of the action bar buttons for each component of the action bar.
      */
     public static void onFilter(@Nullable String identifier, @Nullable String accessibility,
-                                @Nullable CharSequence path, boolean filtered) {
+                                @Nullable CharSequence path, @Nullable byte[] buffer, boolean filtered) {
         try {
-            String entry = (filtered ? "HIDDEN " : "") + "acc=" + accessibility + " id=" + identifier
-                    + "\n  path=" + printable(String.valueOf(path), PATH_LENGTH);
+            String pathText = String.valueOf(path);
+            // Only the paths below the action bar, which differ by their end.
+            int start = Math.max(0, pathText.length() - PATH_LENGTH);
+            StringBuilder bufferMarkers = new StringBuilder();
+            if (buffer != null) {
+                String bufferText = new String(buffer, java.nio.charset.StandardCharsets.ISO_8859_1);
+                for (String marker : PATH_MARKERS) {
+                    if (bufferText.contains(marker)) {
+                        bufferMarkers.append(marker).append(' ');
+                    }
+                }
+            }
+            String entry = (filtered ? "HIDDEN " : "") + "acc=" + accessibility
+                    + " buffer=" + (buffer == null ? "null" : buffer.length) + " [" + bufferMarkers.toString().trim() + "]"
+                    + "\n  ..." + printable(pathText.substring(start), PATH_LENGTH);
             synchronized (filterEntries) {
                 if (filterEntries.size() < MAX_FILTER_ENTRIES) {
                     filterEntries.add(entry);
@@ -136,6 +168,47 @@ public final class ActionBarDiagnostics {
             }
         } catch (Exception ex) {
             Logger.printException(() -> "ActionBarDiagnostics onFilter failure", ex);
+        }
+    }
+
+    /**
+     * Finds the field number paths of the text fields that include the marker.
+     */
+    private static void findPaths(ByteString bytes, String marker, String path, int depth, List<String> paths) {
+        if (paths.size() >= MAX_PATHS_PER_MARKER || depth > MAX_PATH_DEPTH) {
+            return;
+        }
+        try {
+            CodedInputStream input = bytes.newCodedInput();
+            while (!input.isAtEnd()) {
+                final int tag = input.readTag();
+                if (tag == 0) {
+                    return;
+                }
+                final int number = WireFormat.getTagFieldNumber(tag);
+                if (WireFormat.getTagWireType(tag) != WireFormat.WIRETYPE_LENGTH_DELIMITED) {
+                    if (!input.skipField(tag)) {
+                        return;
+                    }
+                    continue;
+                }
+                ByteString field = input.readBytes();
+                String text = field.toString(java.nio.charset.StandardCharsets.ISO_8859_1);
+                if (!text.contains(marker)) {
+                    continue;
+                }
+                String fieldPath = path.isEmpty() ? String.valueOf(number) : path + "." + number;
+                if (isMessage(field) && !isPrintable(text)) {
+                    findPaths(field, marker, fieldPath, depth + 1, paths);
+                } else {
+                    paths.add(fieldPath + " = \"" + printable(text, STRING_SNIPPET_LENGTH) + "\"");
+                }
+                if (paths.size() >= MAX_PATHS_PER_MARKER) {
+                    return;
+                }
+            }
+        } catch (Exception ex) {
+            paths.add(path + " failed: " + ex.getClass().getSimpleName());
         }
     }
 

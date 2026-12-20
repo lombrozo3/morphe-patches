@@ -269,7 +269,7 @@ public final class VideoActionButtonsFilter extends Filter {
                 filtered = false;
             }
             // Temporary.
-            app.morphe.extension.youtube.patches.ActionBarDiagnostics.onFilter(identifier, accessibility, path, filtered);
+            app.morphe.extension.youtube.patches.ActionBarDiagnostics.onFilter(identifier, accessibility, path, buffer, filtered);
             return filtered;
         } else if (matchedGroup == channelProfile || matchedGroup == subscribeButton) {
             // Only the Subscribe and Join buttons next to the channel avatar in the action bar,
