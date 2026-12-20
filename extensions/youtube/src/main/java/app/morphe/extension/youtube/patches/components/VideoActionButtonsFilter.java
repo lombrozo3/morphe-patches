@@ -260,12 +260,17 @@ public final class VideoActionButtonsFilter extends Filter {
                               FilterContentType contentType,
                               int contentIndex) {
         if (matchedGroup == actionBarGroup) {
+            final boolean filtered;
             if (Settings.HIDE_ACTION_BAR.get() || accessibilityGroupList.check(accessibility).isFiltered()) {
-                return true;
+                filtered = true;
             } else if (accessibility != null && accessibility.startsWith(ELEMENT_BUTTON_ID) && !Utils.contains(path, MORE_BUTTON_PATH)) {
-                return bufferGroupList.check(buffer).isFiltered();
+                filtered = bufferGroupList.check(buffer).isFiltered();
+            } else {
+                filtered = false;
             }
-            return false;
+            // Temporary.
+            app.morphe.extension.youtube.patches.ActionBarDiagnostics.onFilter(identifier, accessibility, path, filtered);
+            return filtered;
         } else if (matchedGroup == channelProfile || matchedGroup == subscribeButton) {
             // Only the Subscribe and Join buttons next to the channel avatar in the action bar,
             // or in the channel bar above it.
