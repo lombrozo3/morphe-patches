@@ -211,7 +211,7 @@ Export folder: %s"</string>
     <string name="morphe_feed_watch_later_button_title">Show Watch later button on thumbnails</string>
     <string name="morphe_feed_watch_later_button_summary">A Watch later button is shown on the thumbnails of feed videos, with a check mark if the video is saved. Tapping it saves or removes the video, and tapping and holding it opens Save to playlist</string>
     <string name="morphe_feed_watch_later_bulk_select_title">Watch later button menu</string>
-    <string name="morphe_feed_watch_later_bulk_select_summary">Tapping and holding the Watch later button of a video shows a menu: remove the older videos of its channel from Watch later, select several saved videos to remove together, or save to a playlist</string>
+    <string name="morphe_feed_watch_later_bulk_select_summary">Tapping and holding the Watch later button of a video, or the Save button of the player, shows a menu: remove the older videos of its channel from Watch later, select several saved videos to remove together, or save to a playlist</string>
     <string name="morphe_feed_watch_later_menu_remove_older">Remove older videos of this channel</string>
     <string name="morphe_feed_watch_later_menu_select">Select videos</string>
     <string name="morphe_feed_watch_later_menu_save_to_playlist">Save to playlist</string>

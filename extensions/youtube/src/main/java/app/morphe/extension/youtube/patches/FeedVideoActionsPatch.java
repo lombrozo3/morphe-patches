@@ -72,6 +72,12 @@ import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.innertube.utils.AuthUtils;
 import app.morphe.extension.shared.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.shared.ui.ViewDirection;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ButtonViewModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.Element;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ElementModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ToggleButtonViewModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.VideoActionBarItem;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.VideoActionBarItemContent;
 import app.morphe.extension.youtube.innertube.PlaylistEdit;
 import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
 import app.morphe.extension.youtube.patches.components.WatchedVideoFilter;
@@ -308,6 +314,166 @@ public final class FeedVideoActionsPatch {
             }
         }
         return false;
+    }
+
+    /** Text of the element of the action bar of the player, below the video. */
+    private static final String VIDEO_ACTION_BAR_TEXT = "video_action_bar.e";
+
+    /**
+     * Labels of the Save button of the action bar of the player, saved and not saved,
+     * which the button has as its description. Found from the elements, so in any language.
+     */
+    private static final Set<String> saveButtonLabels = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Injection point.
+     * <p>
+     * Finds the labels of the Save button of the player, for its tap and hold menu.
+     * The element is not changed.
+     */
+    public static byte[] onElementLoaded(byte[] bytes) {
+        if (!BULK_SELECT) {
+            return bytes;
+        }
+        try {
+            if (!FeedVideoCardsPatch.getElementText(bytes).contains(VIDEO_ACTION_BAR_TEXT)) {
+                return bytes;
+            }
+            ElementModel model = Element.parseFrom(bytes).getType().getComponentType().getModel();
+            List<VideoActionBarItem> actions;
+            if (model.hasVideoActionBarModel()) {
+                actions = model.getVideoActionBarModel().getVideoActionBarData().getActionsList();
+            } else if (model.getLockupModel().getViewModel().hasVideoActionBarViewModel()) {
+                actions = model.getLockupModel().getViewModel().getVideoActionBarViewModel().getActionsList();
+            } else {
+                return bytes;
+            }
+            for (VideoActionBarItem action : actions) {
+                VideoActionBarItemContent content = action.getContent();
+                addSaveButtonLabels(content);
+                if (content.hasOverflow()) {
+                    // The minimal layout shows some of the buttons of its overflow menu.
+                    for (VideoActionBarItemContent item : content.getOverflow().getShownItemsList()) {
+                        addSaveButtonLabels(item);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "onElementLoaded failure", ex);
+        }
+        return bytes;
+    }
+
+    private static void addSaveButtonLabels(VideoActionBarItemContent content) {
+        if (!content.hasSaveButton()) {
+            return;
+        }
+        ToggleButtonViewModel toggle = content.getSaveButton().getToggleButtonViewModel().getToggleButtonViewModel();
+        for (ButtonViewModel button : List.of(toggle.getDefaultButtonViewModel().getButtonViewModel(),
+                toggle.getToggledButtonViewModel().getButtonViewModel())) {
+            String label = button.getAccessibilityText().isEmpty() ? button.getTitle() : button.getAccessibilityText();
+            if (!label.isEmpty() && saveButtonLabels.add(label)) {
+                Logger.printDebug(() -> "Save button label: " + label);
+            }
+        }
+    }
+
+    /**
+     * Shows the Watch later button menu by tapping and holding the Save button of the player.
+     * Tapping the Save button still opens Save to playlist. Used only on the main thread.
+     */
+    private static final class SaveButtonLongPress {
+        private static WeakReference<ComponentHost> pressedRef = new WeakReference<>(null);
+        /** If the menu was shown, so the rest of the touch is not given to the button. */
+        private static boolean shown;
+        private static float downRawX;
+        private static float downRawY;
+        private static float downX;
+        private static float downY;
+        private static final Runnable longPress = SaveButtonLongPress::onLongPress;
+
+        /**
+         * @return If the touch is consumed.
+         */
+        static boolean onTouch(ComponentHost host, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    cancelPending();
+                    shown = false;
+                    CharSequence description = host.getContentDescription();
+                    if (description != null && saveButtonLabels.contains(description.toString())) {
+                        pressedRef = new WeakReference<>(host);
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        downX = event.getX();
+                        downY = event.getY();
+                        host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (host != pressedRef.get()) {
+                        return false;
+                    }
+                    if (!shown) {
+                        final int slop = ViewConfiguration.get(host.getContext()).getScaledTouchSlop();
+                        if (Math.abs(event.getRawX() - downRawX) > slop || Math.abs(event.getRawY() - downRawY) > slop) {
+                            cancelPending();
+                        }
+                    }
+                    return shown;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    final boolean consume = shown && host == pressedRef.get();
+                    if (host == pressedRef.get()) {
+                        cancelPending();
+                        shown = false;
+                    }
+                    return consume;
+                }
+                default -> {
+                    return shown && host == pressedRef.get();
+                }
+            }
+        }
+
+        private static void cancelPending() {
+            ComponentHost pressed = pressedRef.get();
+            if (pressed != null) {
+                pressed.removeCallbacks(longPress);
+            }
+            pressedRef = new WeakReference<>(null);
+        }
+
+        private static void onLongPress() {
+            try {
+                ComponentHost host = pressedRef.get();
+                if (host == null) {
+                    return;
+                }
+                final String videoId = VideoInformation.getVideoId();
+                if (!VideoInformation.isVideoId(videoId)) {
+                    return;
+                }
+                shown = true;
+                host.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+
+                // The button is no longer pressed, and does not run its tap action.
+                final long now = SystemClock.uptimeMillis();
+                MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
+                dispatchingCancel = true;
+                try {
+                    host.dispatchTouchEvent(cancel);
+                } finally {
+                    dispatchingCancel = false;
+                    cancel.recycle();
+                }
+
+                BulkSelect.showPlayerMenu(videoId);
+            } catch (Exception ex) {
+                Logger.printException(() -> "Save button long press failure", ex);
+            }
+        }
     }
 
     /**
@@ -1432,6 +1598,9 @@ public final class FeedVideoActionsPatch {
      * @return If the touch was handled and must not be given to the children.
      */
     public static boolean onComponentHostTouch(ComponentHost host, MotionEvent event) {
+        if (BULK_SELECT && !dispatchingCancel && SaveButtonLongPress.onTouch(host, event)) {
+            return true;
+        }
         if (!ENABLED || dispatchingCancel
                 || (host.getParent() instanceof ComponentHost && !gridCards.contains(host))) {
             return false;
@@ -2249,6 +2418,33 @@ public final class FeedVideoActionsPatch {
          */
         /** Counts the searches, so a canceled search does not show its videos. */
         private static int olderVideosSearch;
+
+        /**
+         * The menu of the video of the player, shown by tapping and holding its Save button.
+         */
+        static void showPlayerMenu(String videoId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            String[] items = {
+                    str("morphe_feed_watch_later_menu_remove_older"),
+                    str("morphe_feed_watch_later_menu_save_to_playlist"),
+            };
+            new AlertDialog.Builder(activity)
+                    .setItems(items, (dialog, which) -> {
+                        try {
+                            if (which == 0) {
+                                findOlderVideos(videoId, null);
+                            } else {
+                                runVideoCommand(videoId, true);
+                            }
+                        } catch (Exception ex) {
+                            Logger.printException(() -> "Player Watch later menu failure", ex);
+                        }
+                    })
+                    .show();
+        }
 
         private static void findOlderVideos(String videoId, @Nullable String pageChannelId) {
             if (AuthUtils.isNotLoggedIn()) {
