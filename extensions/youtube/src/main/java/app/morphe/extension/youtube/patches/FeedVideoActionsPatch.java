@@ -2177,35 +2177,39 @@ public final class FeedVideoActionsPatch {
                 }
                 return true;
             }
-            if (longPress && saved) {
-                return showMenu(videoId);
+            if (longPress) {
+                return showMenu(videoId, saved);
             }
             return false;
         }
 
         /**
-         * The menu of a saved video, shown by tapping and holding its check mark.
+         * The menu of a video, shown by tapping and holding its Watch later button.
+         * Selecting starts only from a saved video, as only saved videos can be selected.
          *
+         * @param saved If the video is in Watch later.
          * @return If the menu is shown.
          */
-        private static boolean showMenu(String videoId) {
+        private static boolean showMenu(String videoId, boolean saved) {
             Activity activity = Utils.getActivity();
             if (activity == null) {
                 return false;
             }
-            String[] items = {
-                    str("morphe_feed_watch_later_menu_remove_older"),
-                    str("morphe_feed_watch_later_menu_select"),
-                    str("morphe_feed_watch_later_menu_save_to_playlist"),
-            };
+            List<String> items = new ArrayList<>();
+            List<Runnable> actions = new ArrayList<>();
+            items.add(str("morphe_feed_watch_later_menu_remove_older"));
+            actions.add(() -> findOlderVideos(videoId));
+            if (saved) {
+                items.add(str("morphe_feed_watch_later_menu_select"));
+                actions.add(() -> start(videoId));
+            }
+            items.add(str("morphe_feed_watch_later_menu_save_to_playlist"));
+            actions.add(() -> runVideoCommand(videoId, true));
+
             new AlertDialog.Builder(activity)
-                    .setItems(items, (dialog, which) -> {
+                    .setItems(items.toArray(new String[0]), (dialog, which) -> {
                         try {
-                            switch (which) {
-                                case 0 -> findOlderVideos(videoId);
-                                case 1 -> start(videoId);
-                                default -> runVideoCommand(videoId, true);
-                            }
+                            actions.get(which).run();
                         } catch (Exception ex) {
                             Logger.printException(() -> "Watch later menu failure", ex);
                         }

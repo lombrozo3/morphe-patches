@@ -7,6 +7,8 @@
 
 package app.morphe.extension.youtube.patches.utils.requests;
 
+import android.util.Pair;
+
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
@@ -20,14 +22,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 
 /**
  * Finds the videos of Watch later that were uploaded by the same channel as a video, before it.
+ * The video itself does not need to be in Watch later.
  * <p>
- * The channel of each video of Watch later is in the playlist. The order of the uploads of the channel
+ * The channel of each video of Watch later is in the playlist. The channel of a video that is not in
+ * Watch later is fetched with {@link ChannelIdRequest}. The order of the uploads of the channel
  * is the order of its uploads playlist, which lists the newest upload first, so the videos after the
  * video in that playlist were uploaded before it. Exact upload dates are not needed.
  */
@@ -61,8 +66,26 @@ public final class OlderChannelVideosRequest {
     /** The id of a channel is "UC" and 22 characters. Its uploads playlist is "UU" and the same characters. */
     private static final String CHANNEL_ID_PREFIX = "UC";
     private static final String UPLOADS_PLAYLIST_PREFIX = "UU";
+    /** Waiting for the channel of a video that is not in Watch later, off the main thread. */
+    private static final int CHANNEL_FETCH_TIMEOUT_SECONDS = 15;
 
     private OlderChannelVideosRequest() {
+    }
+
+    /**
+     * @return The name and the id of the channel of a video, or null if they could not be fetched.
+     */
+    @Nullable
+    private static Pair<String, String> fetchChannel(String videoId) {
+        try {
+            return ChannelIdRequest.fetchRequestIfNeeded(videoId).getFuture()
+                    .get(CHANNEL_FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ex) {
+            Logger.printInfo(() -> "Channel of video not fetched: " + videoId, ex);
+        }
+        return null;
     }
 
     /**
@@ -135,11 +158,22 @@ public final class OlderChannelVideosRequest {
                 return new Result(Status.FAILED, "", List.of());
             }
 
-            final String channelId = videoChannels.get(videoId);
-            if (channelId == null) {
+            String foundChannelId = videoChannels.get(videoId);
+            String foundChannelName = foundChannelId == null ? "" : channelNames.getOrDefault(foundChannelId, "");
+            if (foundChannelId == null) {
+                Pair<String, String> channelInfo = fetchChannel(videoId);
+                if (channelInfo != null && channelInfo.second != null
+                        && channelInfo.second.startsWith(CHANNEL_ID_PREFIX)) {
+                    foundChannelId = channelInfo.second;
+                    foundChannelName = channelNames.getOrDefault(foundChannelId,
+                            channelInfo.first == null ? "" : channelInfo.first);
+                }
+            }
+            if (foundChannelId == null) {
                 return new Result(Status.CHANNEL_NOT_FOUND, "", List.of());
             }
-            final String channelName = channelNames.getOrDefault(channelId, "");
+            final String channelId = foundChannelId;
+            final String channelName = foundChannelName;
 
             Set<String> remaining = new HashSet<>();
             for (Map.Entry<String, String> entry : videoChannels.entrySet()) {
