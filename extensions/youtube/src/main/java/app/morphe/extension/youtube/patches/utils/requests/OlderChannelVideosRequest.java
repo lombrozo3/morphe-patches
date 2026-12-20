@@ -35,8 +35,8 @@ import app.morphe.extension.shared.requests.Requester;
 import app.morphe.extension.shared.requests.Route;
 
 /**
- * Finds the videos of Watch later that were uploaded by the same channel as a video, before it.
- * The video itself does not need to be in Watch later.
+ * Finds the videos of Watch later that were uploaded by the same channel as a video, before it,
+ * and the video itself if it's in Watch later. The video itself does not need to be in Watch later.
  * <p>
  * The channel of each video of Watch later is in the playlist. The channel of a video that is not in
  * Watch later is the channel of the page it's on, such as the Videos tab of a channel, or else it's
@@ -70,7 +70,8 @@ public final class OlderChannelVideosRequest {
 
     /**
      * @param channelName Name of the channel, or an empty string if it's not known.
-     * @param videos      Older videos of the channel in Watch later, newest first.
+     * @param videos      The video if it's in Watch later, then the older videos of the channel
+     *                    in Watch later, newest first.
      */
     public record Result(Status status, String channelName, List<Video> videos) {
     }
@@ -224,6 +225,20 @@ public final class OlderChannelVideosRequest {
     }
 
     /**
+     * @return The older videos, with the video itself first if it's in Watch later.
+     */
+    private static List<Video> withVideo(String videoId, Map<String, Video> videos, List<Video> older) {
+        Video video = videos.get(videoId);
+        if (video == null) {
+            return older;
+        }
+        List<Video> all = new ArrayList<>(older.size() + 1);
+        all.add(video);
+        all.addAll(older);
+        return all;
+    }
+
+    /**
      * @return The name and the id of the channel of a video, or null if they could not be fetched.
      */
     @Nullable
@@ -365,12 +380,12 @@ public final class OlderChannelVideosRequest {
                 }
             }
             if (remaining.isEmpty()) {
-                return new Result(Status.OK, channelName, List.of());
+                return new Result(Status.OK, channelName, withVideo(videoId, videos, List.of()));
             }
 
             List<Video> olderByDate = findOlderByPublishTime(videoId, remaining, videos, requestHeader);
             if (olderByDate != null) {
-                return new Result(Status.OK, channelName, olderByDate);
+                return new Result(Status.OK, channelName, withVideo(videoId, videos, olderByDate));
             }
             Logger.printDebug(() -> "Publish time of video not known, using the uploads playlist: " + videoId);
 
@@ -406,7 +421,7 @@ public final class OlderChannelVideosRequest {
                             ? Status.VIDEO_NOT_IN_UPLOADS : Status.FAILED, channelName, List.of());
                 }
                 // Every other video of the channel in Watch later is newer.
-                return new Result(Status.OK, channelName, List.of());
+                return new Result(Status.OK, channelName, withVideo(videoId, videos, List.of()));
             }
             if (uploads == GetPlaylistItemsRequest.PagesResult.PARTIAL && !remaining.isEmpty()) {
                 // A page failed, so the older videos are only of the pages before it.
@@ -414,7 +429,7 @@ public final class OlderChannelVideosRequest {
             }
             Logger.printDebug(() -> "Found " + older.size() + " older videos of channel " + channelId
                     + " in Watch later, before: " + videoId);
-            return new Result(Status.OK, channelName, older);
+            return new Result(Status.OK, channelName, withVideo(videoId, videos, older));
         } catch (SocketTimeoutException ex) {
             Logger.printInfo(() -> "Connection timeout", ex);
         } catch (IOException ex) {
