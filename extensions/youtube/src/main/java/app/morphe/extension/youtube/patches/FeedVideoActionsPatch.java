@@ -343,7 +343,10 @@ public final class FeedVideoActionsPatch {
             ElementModel model = Element.parseFrom(bytes).getType().getComponentType().getModel();
             List<VideoActionBarItem> actions;
             if (model.hasVideoActionBarModel()) {
-                actions = model.getVideoActionBarModel().getVideoActionBarData().getActionsList();
+                actions = new ArrayList<>(model.getVideoActionBarModel().getVideoActionBarData().getActionsList());
+                // The newer layout of some accounts has its buttons one message deeper.
+                actions.addAll(model.getVideoActionBarModel().getVideoActionBarDataHolder()
+                        .getVideoActionBarData().getActionsList());
             } else if (model.getLockupModel().getViewModel().hasVideoActionBarViewModel()) {
                 actions = model.getLockupModel().getViewModel().getVideoActionBarViewModel().getActionsList();
             } else {
@@ -396,6 +399,11 @@ public final class FeedVideoActionsPatch {
             }
         }
         return false;
+    }
+
+    /** Temporary, for the diagnostics. */
+    static int getSaveButtonLabelCount() {
+        return saveButtonLabels.size();
     }
 
     private static void addSaveButtonLabels(VideoActionBarItemContent content) {

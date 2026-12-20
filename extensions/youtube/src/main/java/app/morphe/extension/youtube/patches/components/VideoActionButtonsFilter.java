@@ -302,10 +302,21 @@ public final class VideoActionButtonsFilter extends Filter {
 
             if (model.hasVideoActionBarModel()) {
                 VideoActionBarModel actionBarModel = model.getVideoActionBarModel();
-                newModel.setVideoActionBarModel(actionBarModel.toBuilder()
-                        .setVideoActionBarData(actionBarModel.getVideoActionBarData().toBuilder()
-                                .clearActions()
-                                .addAllActions(getShownActions(actionBarModel.getVideoActionBarData().getActionsList()))));
+                VideoActionBarModel.Builder newActionBarModel = actionBarModel.toBuilder();
+                if (actionBarModel.hasVideoActionBarData()) {
+                    newActionBarModel.setVideoActionBarData(actionBarModel.getVideoActionBarData().toBuilder()
+                            .clearActions()
+                            .addAllActions(getShownActions(actionBarModel.getVideoActionBarData().getActionsList())));
+                }
+                // The newer layout of some accounts has its buttons one message deeper.
+                if (actionBarModel.getVideoActionBarDataHolder().hasVideoActionBarData()) {
+                    var holder = actionBarModel.getVideoActionBarDataHolder();
+                    newActionBarModel.setVideoActionBarDataHolder(holder.toBuilder()
+                            .setVideoActionBarData(holder.getVideoActionBarData().toBuilder()
+                                    .clearActions()
+                                    .addAllActions(getShownActions(holder.getVideoActionBarData().getActionsList()))));
+                }
+                newModel.setVideoActionBarModel(newActionBarModel);
             } else if (model.getLockupModel().getViewModel().hasVideoActionBarViewModel()) {
                 LockupModel lockupModel = model.getLockupModel();
                 VideoActionBarViewModel actionBar = lockupModel.getViewModel().getVideoActionBarViewModel();

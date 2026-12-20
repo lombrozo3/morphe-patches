@@ -361,6 +361,12 @@ message ChannelBarHeaderViewModel {
 
 message VideoActionBarModel {
     VideoActionBarData videoActionBarData = 17;
+    // A newer layout of some accounts, whose buttons are one message deeper.
+    VideoActionBarDataHolder videoActionBarDataHolder = 18;
+}
+
+message VideoActionBarDataHolder {
+    VideoActionBarData videoActionBarData = 37057;
 }
 
 message VideoActionBarData {

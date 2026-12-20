@@ -113,7 +113,12 @@ public final class ActionBarDiagnostics {
                             dump.append("  ").append(path).append('\n');
                         }
                     }
-                    dump.append("declared actions: ").append(data.getActionsCount()).append('\n');
+                    dump.append("declared actions: ").append(data.getActionsCount())
+                            .append(", in the newer layout: ")
+                            .append(elementModel.getVideoActionBarModel().getVideoActionBarDataHolder()
+                                    .getVideoActionBarData().getActionsCount())
+                            .append(", Save labels found: ").append(FeedVideoActionsPatch.getSaveButtonLabelCount())
+                            .append('\n');
                     for (var action : data.getActionsList()) {
                         var content = action.getContent();
                         dump.append("  button=").append(content.hasButton())
