@@ -364,6 +364,30 @@ public final class FeedVideoActionsPatch {
         return bytes;
     }
 
+    /** Shorter labels could be part of the descriptions of other buttons. */
+    private static final int MIN_SAVE_LABEL_LENGTH = 3;
+
+    private static String normalizeLabel(@Nullable CharSequence label) {
+        return label == null ? "" : label.toString().trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * @return If the description of a view is of the Save button: one of its labels,
+     *         or a description that starts with one, such as the label and the state of the button.
+     */
+    private static boolean isSaveButtonDescription(@Nullable CharSequence description) {
+        String normalized = normalizeLabel(description);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        for (String label : saveButtonLabels) {
+            if (normalized.equals(label) || normalized.startsWith(label)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void addSaveButtonLabels(VideoActionBarItemContent content) {
         if (!content.hasSaveButton()) {
             return;
@@ -371,9 +395,11 @@ public final class FeedVideoActionsPatch {
         ToggleButtonViewModel toggle = content.getSaveButton().getToggleButtonViewModel().getToggleButtonViewModel();
         for (ButtonViewModel button : List.of(toggle.getDefaultButtonViewModel().getButtonViewModel(),
                 toggle.getToggledButtonViewModel().getButtonViewModel())) {
-            String label = button.getAccessibilityText().isEmpty() ? button.getTitle() : button.getAccessibilityText();
-            if (!label.isEmpty() && saveButtonLabels.add(label)) {
-                Logger.printDebug(() -> "Save button label: " + label);
+            for (String label : List.of(button.getAccessibilityText(), button.getTitle())) {
+                String normalized = normalizeLabel(label);
+                if (normalized.length() >= MIN_SAVE_LABEL_LENGTH && saveButtonLabels.add(normalized)) {
+                    Logger.printDebug(() -> "Save button label: " + normalized);
+                }
             }
         }
     }
@@ -391,6 +417,9 @@ public final class FeedVideoActionsPatch {
         private static float downX;
         private static float downY;
         private static final Runnable longPress = SaveButtonLongPress::onLongPress;
+        /** Temporary: a held button whose description has this word, which is not recognized. */
+        private static final String DIAGNOSTIC_WORD = "save";
+        private static WeakReference<ComponentHost> diagnosticRef = new WeakReference<>(null);
 
         /**
          * @return If the touch is consumed.
@@ -401,13 +430,23 @@ public final class FeedVideoActionsPatch {
                     cancelPending();
                     shown = false;
                     CharSequence description = host.getContentDescription();
-                    if (description != null && saveButtonLabels.contains(description.toString())) {
+                    if (isSaveButtonDescription(description)) {
                         pressedRef = new WeakReference<>(host);
                         downRawX = event.getRawX();
                         downRawY = event.getRawY();
                         downX = event.getX();
                         downY = event.getY();
                         host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    } else if (normalizeLabel(description).contains(DIAGNOSTIC_WORD)) {
+                        // Temporary: tells what the button is, if a Save button is not recognized.
+                        final String text = String.valueOf(description);
+                        diagnosticRef = new WeakReference<>(host);
+                        host.postDelayed(() -> {
+                            if (diagnosticRef.get() == host) {
+                                Utils.showToastLong("Watch later: Save button not recognized. Description: '"
+                                        + text + "', labels found: " + saveButtonLabels);
+                            }
+                        }, ViewConfiguration.getLongPressTimeout());
                     }
                     return false;
                 }
@@ -424,6 +463,9 @@ public final class FeedVideoActionsPatch {
                     return shown;
                 }
                 case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (host == diagnosticRef.get()) {
+                        diagnosticRef = new WeakReference<>(null);
+                    }
                     final boolean consume = shown && host == pressedRef.get();
                     if (host == pressedRef.get()) {
                         cancelPending();
@@ -453,6 +495,8 @@ public final class FeedVideoActionsPatch {
                 }
                 final String videoId = VideoInformation.getVideoId();
                 if (!VideoInformation.isVideoId(videoId)) {
+                    // Temporary: tells why the menu is not shown.
+                    Utils.showToastLong("Watch later: Save button recognized, but the video is not known");
                     return;
                 }
                 shown = true;
