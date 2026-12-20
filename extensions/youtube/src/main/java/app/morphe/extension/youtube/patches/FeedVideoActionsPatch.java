@@ -364,6 +364,9 @@ public final class FeedVideoActionsPatch {
         return bytes;
     }
 
+    /** Description of the Save button of the player in English, if its labels are not found. */
+    private static final String ENGLISH_SAVE_BUTTON_DESCRIPTION = "save to playlist";
+
     /** Shorter labels could be part of the descriptions of other buttons. */
     private static final int MIN_SAVE_LABEL_LENGTH = 3;
 
@@ -379,6 +382,9 @@ public final class FeedVideoActionsPatch {
         String normalized = normalizeLabel(description);
         if (normalized.isEmpty()) {
             return false;
+        }
+        if (normalized.startsWith(ENGLISH_SAVE_BUTTON_DESCRIPTION)) {
+            return true;
         }
         for (String label : saveButtonLabels) {
             if (normalized.equals(label) || normalized.startsWith(label)) {
@@ -443,8 +449,8 @@ public final class FeedVideoActionsPatch {
                         diagnosticRef = new WeakReference<>(host);
                         host.postDelayed(() -> {
                             if (diagnosticRef.get() == host) {
-                                Utils.showToastLong("Watch later: Save button not recognized. Description: '"
-                                        + text + "', labels found: " + saveButtonLabels);
+                                Utils.showToastLong("Watch later: " + saveButtonLabels.size()
+                                        + " Save labels found, button not recognized: " + text);
                             }
                         }, ViewConfiguration.getLongPressTimeout());
                     }
