@@ -27,13 +27,15 @@ import java.util.concurrent.TimeUnit;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.requests.Route;
 
 /**
  * Finds the videos of Watch later that were uploaded by the same channel as a video, before it.
  * The video itself does not need to be in Watch later.
  * <p>
  * The channel of each video of Watch later is in the playlist. The channel of a video that is not in
- * Watch later is fetched with {@link ChannelIdRequest}.
+ * Watch later is the channel of the page it's on, such as the Videos tab of a channel, or else it's
+ * fetched with {@link ChannelIdRequest}, or else with a player request.
  * <p>
  * The videos are compared by their publish times, from {@link VideoDetailsRequest}. If the publish time
  * of the video is not known, such as of an age restricted video, the order of the uploads playlist
@@ -73,6 +75,12 @@ public final class OlderChannelVideosRequest {
     private static final String UPLOADS_PLAYLIST_PREFIX = "UU";
     /** Waiting for the channel of a video that is not in Watch later, off the main thread. */
     private static final int CHANNEL_FETCH_TIMEOUT_SECONDS = 15;
+    /** The channel of a video, if {@link ChannelIdRequest} does not find it. */
+    private static final Route.CompiledRoute GET_VIDEO_CHANNEL = new Route(
+            Route.Method.POST,
+            "player?prettyPrint=false&fields=videoDetails.channelId,videoDetails.author"
+    ).compile();
+
     /** Waiting for the publish times of the videos, off the main thread. */
     private static final int DETAILS_FETCH_TIMEOUT_SECONDS = 60;
 
@@ -129,10 +137,26 @@ public final class OlderChannelVideosRequest {
     @Nullable
     private static Pair<String, String> fetchChannel(String videoId) {
         try {
-            return ChannelIdRequest.fetchRequestIfNeeded(videoId).getFuture()
+            Pair<String, String> channelInfo = ChannelIdRequest.fetchRequestIfNeeded(videoId).getFuture()
                     .get(CHANNEL_FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (channelInfo != null && channelInfo.second != null && channelInfo.second.startsWith(CHANNEL_ID_PREFIX)) {
+                return channelInfo;
+            }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception ex) {
+            Logger.printInfo(() -> "Channel id request failed: " + videoId, ex);
+        }
+
+        try {
+            JSONObject json = ChannelSearchRoutes.fetch(GET_VIDEO_CHANNEL,
+                    ChannelSearchRoutes.createVideoBody(videoId, java.util.Locale.US));
+            JSONObject videoDetails = json == null ? null : json.optJSONObject("videoDetails");
+            if (videoDetails != null) {
+                return new Pair<>(videoDetails.optString("author"), videoDetails.optString("channelId"));
+            }
+            Logger.printDebug(() -> "Player response has no channel: " + videoId);
         } catch (Exception ex) {
             Logger.printInfo(() -> "Channel of video not fetched: " + videoId, ex);
         }
@@ -164,7 +188,12 @@ public final class OlderChannelVideosRequest {
         return builder.toString();
     }
 
-    public static Result fetch(String watchLaterPlaylistId, String videoId, Map<String, String> requestHeader) {
+    /**
+     * @param pageChannelId The channel of the page that shows the video, such as the Videos tab
+     *                      of a channel, or null if the page is not of a channel.
+     */
+    public static Result fetch(String watchLaterPlaylistId, String videoId, @Nullable String pageChannelId,
+                               Map<String, String> requestHeader) {
         Utils.verifyOffMainThread();
         final long startTime = System.currentTimeMillis();
         try {
@@ -211,6 +240,10 @@ public final class OlderChannelVideosRequest {
 
             String foundChannelId = videoChannels.get(videoId);
             String foundChannelName = foundChannelId == null ? "" : channelNames.getOrDefault(foundChannelId, "");
+            if (foundChannelId == null && pageChannelId != null && pageChannelId.startsWith(CHANNEL_ID_PREFIX)) {
+                foundChannelId = pageChannelId;
+                foundChannelName = channelNames.getOrDefault(pageChannelId, "");
+            }
             if (foundChannelId == null) {
                 Pair<String, String> channelInfo = fetchChannel(videoId);
                 if (channelInfo != null && channelInfo.second != null

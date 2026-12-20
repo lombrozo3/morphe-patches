@@ -212,6 +212,8 @@ public final class FeedVideoActionsPatch {
      * and get their own buttons and touches. Used only on the main thread.
      */
     private static final Set<ComponentHost> gridCards = Collections.newSetFromMap(new WeakHashMap<>());
+    /** The browse id of the page of a channel, which is its channel id. */
+    private static final String CHANNEL_BROWSE_ID_PREFIX = "UC";
     /** A card of a grid can be narrower than a full width card, such as two columns on a phone. */
     private static final int MIN_GRID_CARD_WIDTH_DP = 120;
     /**
@@ -308,6 +310,22 @@ public final class FeedVideoActionsPatch {
     }
 
     /**
+     * @return The channel of the page of the view, such as the Videos tab of a channel,
+     *         or null if the page is not of a channel.
+     */
+    @Nullable
+    private static String findPageChannelId(View view) {
+        for (View current = view; current != null;
+             current = current.getParent() instanceof View parent ? parent : null) {
+            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
+                String browseId = page.patch_getBrowseId();
+                return browseId != null && browseId.startsWith(CHANNEL_BROWSE_ID_PREFIX) ? browseId : null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * @return If the view is on the Watch later playlist page.
      */
     private static boolean isOnWatchLaterPage(View view) {
@@ -349,7 +367,7 @@ public final class FeedVideoActionsPatch {
                     str("morphe_feed_watch_later_menu_remove_older"),
                     v -> {
                         FlyoutUtils.dismissFlyout();
-                        BulkSelect.findOlderVideos(videoId);
+                        BulkSelect.findOlderVideos(videoId, null);
                     },
                     nextButtonIndex
             );
@@ -1999,7 +2017,7 @@ public final class FeedVideoActionsPatch {
             return;
         }
 
-        if (BULK_SELECT && BulkSelect.handleTap(videoId, saveToPlaylist)) {
+        if (BULK_SELECT && BulkSelect.handleTap(videoId, saveToPlaylist, findPageChannelId(host))) {
             return;
         }
         runVideoCommand(videoId, saveToPlaylist);
@@ -2167,7 +2185,7 @@ public final class FeedVideoActionsPatch {
          * @param longPress If the Watch later button was tapped and held.
          * @return If the tap was handled, and the Watch later button must not run its own action.
          */
-        static boolean handleTap(String videoId, boolean longPress) {
+        static boolean handleTap(String videoId, boolean longPress, @Nullable String pageChannelId) {
             final boolean saved = savedVideos.containsKey(videoId);
             if (active) {
                 if (saved) {
@@ -2178,7 +2196,7 @@ public final class FeedVideoActionsPatch {
                 return true;
             }
             if (longPress) {
-                return showMenu(videoId, saved);
+                return showMenu(videoId, saved, pageChannelId);
             }
             return false;
         }
@@ -2187,10 +2205,11 @@ public final class FeedVideoActionsPatch {
          * The menu of a video, shown by tapping and holding its Watch later button.
          * Selecting starts only from a saved video, as only saved videos can be selected.
          *
-         * @param saved If the video is in Watch later.
+         * @param saved         If the video is in Watch later.
+         * @param pageChannelId The channel of the page of the video, or null if it's not a page of a channel.
          * @return If the menu is shown.
          */
-        private static boolean showMenu(String videoId, boolean saved) {
+        private static boolean showMenu(String videoId, boolean saved, @Nullable String pageChannelId) {
             Activity activity = Utils.getActivity();
             if (activity == null) {
                 return false;
@@ -2198,7 +2217,7 @@ public final class FeedVideoActionsPatch {
             List<String> items = new ArrayList<>();
             List<Runnable> actions = new ArrayList<>();
             items.add(str("morphe_feed_watch_later_menu_remove_older"));
-            actions.add(() -> findOlderVideos(videoId));
+            actions.add(() -> findOlderVideos(videoId, pageChannelId));
             if (saved) {
                 items.add(str("morphe_feed_watch_later_menu_select"));
                 actions.add(() -> start(videoId));
@@ -2225,7 +2244,7 @@ public final class FeedVideoActionsPatch {
         /** Counts the searches, so a canceled search does not show its videos. */
         private static int olderVideosSearch;
 
-        private static void findOlderVideos(String videoId) {
+        private static void findOlderVideos(String videoId, @Nullable String pageChannelId) {
             if (AuthUtils.isNotLoggedIn()) {
                 return;
             }
@@ -2243,7 +2262,7 @@ public final class FeedVideoActionsPatch {
             final String playlistId = getSavedVideosPlaylistId();
             Utils.runOnBackgroundThread(() -> {
                 OlderChannelVideosRequest.Result result =
-                        OlderChannelVideosRequest.fetch(playlistId, videoId, requestHeader);
+                        OlderChannelVideosRequest.fetch(playlistId, videoId, pageChannelId, requestHeader);
                 Utils.runOnMainThread(() -> {
                     if (olderVideosSearch != search) {
                         return; // Canceled.
