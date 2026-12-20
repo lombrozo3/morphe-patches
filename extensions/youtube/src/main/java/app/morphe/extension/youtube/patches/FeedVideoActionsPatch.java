@@ -335,7 +335,6 @@ public final class FeedVideoActionsPatch {
         if (!BULK_SELECT) {
             return bytes;
         }
-        ActionBarDiagnostics.onElement(bytes);
         try {
             if (!FeedVideoCardsPatch.getElementText(bytes).contains(VIDEO_ACTION_BAR_TEXT)) {
                 return bytes;
@@ -399,11 +398,6 @@ public final class FeedVideoActionsPatch {
             }
         }
         return false;
-    }
-
-    /** Temporary, for the diagnostics. */
-    static int getSaveButtonLabelCount() {
-        return saveButtonLabels.size();
     }
 
     private static void addSaveButtonLabels(VideoActionBarItemContent content) {
@@ -2475,18 +2469,14 @@ public final class FeedVideoActionsPatch {
             String[] items = {
                     str("morphe_feed_watch_later_menu_remove_older"),
                     str("morphe_feed_watch_later_menu_save_to_playlist"),
-                    // Temporary.
-                    "Diagnostics",
             };
             new AlertDialog.Builder(activity)
                     .setItems(items, (dialog, which) -> {
                         try {
                             if (which == 0) {
                                 findOlderVideos(videoId, null);
-                            } else if (which == 1) {
-                                runVideoCommand(videoId, true);
                             } else {
-                                ActionBarDiagnostics.show(activity);
+                                runVideoCommand(videoId, true);
                             }
                         } catch (Exception ex) {
                             Logger.printException(() -> "Player Watch later menu failure", ex);
