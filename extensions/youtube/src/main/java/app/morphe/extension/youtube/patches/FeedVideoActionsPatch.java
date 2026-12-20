@@ -74,6 +74,7 @@ import app.morphe.extension.shared.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.youtube.innertube.PlaylistEdit;
 import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
+import app.morphe.extension.youtube.patches.components.WatchedVideoFilter;
 import app.morphe.extension.youtube.patches.queue.NativePlaylistQueuePatch;
 import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
@@ -315,14 +316,19 @@ public final class FeedVideoActionsPatch {
      */
     @Nullable
     private static String findPageChannelId(View view) {
+        // A tab of a channel page can be a page of its own, inside the page of the channel.
         for (View current = view; current != null;
              current = current.getParent() instanceof View parent ? parent : null) {
             if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
                 String browseId = page.patch_getBrowseId();
-                return browseId != null && browseId.startsWith(CHANNEL_BROWSE_ID_PREFIX) ? browseId : null;
+                if (browseId != null && browseId.startsWith(CHANNEL_BROWSE_ID_PREFIX)) {
+                    return browseId;
+                }
             }
         }
-        return null;
+        String channelId = WatchedVideoFilter.getCurrentChannelId();
+        Logger.printDebug(() -> "Channel of the page: " + channelId);
+        return channelId.isEmpty() ? null : channelId;
     }
 
     /**
