@@ -2264,7 +2264,11 @@ public final class FeedVideoActionsPatch {
                     Utils.showSnackbarShort(str("morphe_feed_watch_later_older_failed"));
                     return;
                 }
-                case CHANNEL_NOT_FOUND, VIDEO_NOT_IN_UPLOADS -> {
+                case CHANNEL_NOT_FOUND -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_channel_unknown"));
+                    return;
+                }
+                case VIDEO_NOT_IN_UPLOADS -> {
                     Utils.showSnackbarShort(str("morphe_feed_watch_later_older_unknown"));
                     return;
                 }

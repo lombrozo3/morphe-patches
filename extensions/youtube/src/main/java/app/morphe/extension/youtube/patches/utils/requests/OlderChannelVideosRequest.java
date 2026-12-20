@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import app.morphe.extension.shared.Logger;
@@ -32,7 +33,11 @@ import app.morphe.extension.shared.Utils;
  * The video itself does not need to be in Watch later.
  * <p>
  * The channel of each video of Watch later is in the playlist. The channel of a video that is not in
- * Watch later is fetched with {@link ChannelIdRequest}. The order of the uploads of the channel
+ * Watch later is fetched with {@link ChannelIdRequest}.
+ * <p>
+ * The videos are compared by their publish times, from {@link VideoDetailsRequest}. If the publish time
+ * of the video is not known, such as of an age restricted video, the order of the uploads playlist
+ * of the channel is used instead, as described below. The order of the uploads of the channel
  * is the order of its uploads playlist, which lists the newest upload first, so the videos after the
  * video in that playlist were uploaded before it. Exact upload dates are not needed.
  */
@@ -68,8 +73,54 @@ public final class OlderChannelVideosRequest {
     private static final String UPLOADS_PLAYLIST_PREFIX = "UU";
     /** Waiting for the channel of a video that is not in Watch later, off the main thread. */
     private static final int CHANNEL_FETCH_TIMEOUT_SECONDS = 15;
+    /** Waiting for the publish times of the videos, off the main thread. */
+    private static final int DETAILS_FETCH_TIMEOUT_SECONDS = 60;
 
     private OlderChannelVideosRequest() {
+    }
+
+    /**
+     * @param candidates The other videos of the channel in Watch later.
+     * @return The candidates published before the video, newest first, or null if the publish time
+     *         of the video could not be fetched. Candidates whose publish time is not known are left out.
+     */
+    @Nullable
+    private static List<Video> findOlderByPublishTime(String videoId, Set<String> candidates,
+                                                      Map<String, Video> videos) throws InterruptedException {
+        List<String> videoIds = new ArrayList<>(candidates);
+        videoIds.add(videoId);
+        CountDownLatch done = new CountDownLatch(1);
+        VideoDetailsRequest.fetch(videoIds, () -> false, isComplete -> {
+            if (isComplete) {
+                done.countDown();
+            }
+        });
+        if (!done.await(DETAILS_FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            Logger.printDebug(() -> "Publish times not fetched in time");
+        }
+
+        VideoDetailsRequest.VideoDetails details = VideoDetailsRequest.get(videoId);
+        if (details == null) {
+            return null;
+        }
+        final long publishTime = details.publishTimeSeconds;
+        Map<String, Long> olderTimes = new HashMap<>();
+        for (String candidate : candidates) {
+            VideoDetailsRequest.VideoDetails candidateDetails = VideoDetailsRequest.get(candidate);
+            if (candidateDetails == null) {
+                Logger.printDebug(() -> "Publish time not known, not removed: " + candidate);
+            } else if (candidateDetails.publishTimeSeconds < publishTime) {
+                olderTimes.put(candidate, candidateDetails.publishTimeSeconds);
+            }
+        }
+        List<String> olderIds = new ArrayList<>(olderTimes.keySet());
+        olderIds.sort((a, b) -> Long.compare(olderTimes.get(b), olderTimes.get(a)));
+        List<Video> older = new ArrayList<>();
+        for (String id : olderIds) {
+            older.add(videos.get(id));
+        }
+        Logger.printDebug(() -> "Found " + older.size() + " older videos by publish time, before: " + videoId);
+        return older;
     }
 
     /**
@@ -184,6 +235,12 @@ public final class OlderChannelVideosRequest {
             if (remaining.isEmpty()) {
                 return new Result(Status.OK, channelName, List.of());
             }
+
+            List<Video> olderByDate = findOlderByPublishTime(videoId, remaining, videos);
+            if (olderByDate != null) {
+                return new Result(Status.OK, channelName, olderByDate);
+            }
+            Logger.printDebug(() -> "Publish time of video not known, using the uploads playlist: " + videoId);
 
             final String uploadsPlaylistId = UPLOADS_PLAYLIST_PREFIX + channelId.substring(CHANNEL_ID_PREFIX.length());
             final boolean[] foundVideo = {false};
