@@ -15,7 +15,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.requests.Requester;
 import app.morphe.extension.shared.requests.Route;
 
 /**
@@ -75,11 +80,29 @@ public final class OlderChannelVideosRequest {
     private static final String UPLOADS_PLAYLIST_PREFIX = "UU";
     /** Waiting for the channel of a video that is not in Watch later, off the main thread. */
     private static final int CHANNEL_FETCH_TIMEOUT_SECONDS = 15;
+    /** The channel of a video, signed in, as the requests of Watch later. */
+    private static final Route.CompiledRoute GET_SIGNED_IN_VIDEO_CHANNEL = new Route(
+            Route.Method.POST,
+            "player?prettyPrint=false&fields=videoDetails(channelId,author)"
+    ).compile();
+
+    /**
+     * The publish date of a video, signed in. Separate from the channel, so the channel is still found
+     * if the response has no publish date.
+     */
+    private static final Route.CompiledRoute GET_SIGNED_IN_PUBLISH_DATE = new Route(
+            Route.Method.POST,
+            "player?prettyPrint=false&fields=microformat.playerMicroformatRenderer.publishDate"
+    ).compile();
+
     /** The channel of a video, if {@link ChannelIdRequest} does not find it. */
     private static final Route.CompiledRoute GET_VIDEO_CHANNEL = new Route(
             Route.Method.POST,
             "player?prettyPrint=false&fields=videoDetails.channelId,videoDetails.author"
     ).compile();
+
+    /** Length of a publish date without a time, such as 2026-12-20. */
+    private static final int DATE_ONLY_LENGTH = 10;
 
     /** Waiting for the publish times of the videos, off the main thread. */
     private static final int DETAILS_FETCH_TIMEOUT_SECONDS = 60;
@@ -94,7 +117,26 @@ public final class OlderChannelVideosRequest {
      */
     @Nullable
     private static List<Video> findOlderByPublishTime(String videoId, Set<String> candidates,
-                                                      Map<String, Video> videos) throws InterruptedException {
+                                                      Map<String, Video> videos,
+                                                      Map<String, String> requestHeader) throws InterruptedException {
+        Long signedInTime = fetchSignedInPublishTime(videoId, requestHeader);
+        if (signedInTime != null) {
+            Map<String, Long> olderTimes = new HashMap<>();
+            for (String candidate : candidates) {
+                Long time = fetchSignedInPublishTime(candidate, requestHeader);
+                if (time == null) {
+                    VideoDetailsRequest.VideoDetails details = VideoDetailsRequest.get(candidate);
+                    time = details == null ? null : details.publishTimeSeconds;
+                }
+                if (time == null) {
+                    Logger.printDebug(() -> "Publish time not known, not removed: " + candidate);
+                } else if (time < signedInTime) {
+                    olderTimes.put(candidate, time);
+                }
+            }
+            return sortNewestFirst(olderTimes, videos);
+        }
+
         List<String> videoIds = new ArrayList<>(candidates);
         videoIds.add(videoId);
         CountDownLatch done = new CountDownLatch(1);
@@ -121,21 +163,78 @@ public final class OlderChannelVideosRequest {
                 olderTimes.put(candidate, candidateDetails.publishTimeSeconds);
             }
         }
-        List<String> olderIds = new ArrayList<>(olderTimes.keySet());
-        olderIds.sort((a, b) -> Long.compare(olderTimes.get(b), olderTimes.get(a)));
-        List<Video> older = new ArrayList<>();
-        for (String id : olderIds) {
-            older.add(videos.get(id));
+        return sortNewestFirst(olderTimes, videos);
+    }
+
+    private static List<Video> sortNewestFirst(Map<String, Long> publishTimes, Map<String, Video> videos) {
+        List<String> ids = new ArrayList<>(publishTimes.keySet());
+        ids.sort((a, b) -> Long.compare(publishTimes.get(b), publishTimes.get(a)));
+        List<Video> sorted = new ArrayList<>();
+        for (String id : ids) {
+            sorted.add(videos.get(id));
         }
-        Logger.printDebug(() -> "Found " + older.size() + " older videos by publish time, before: " + videoId);
-        return older;
+        Logger.printDebug(() -> "Found " + sorted.size() + " older videos by publish time");
+        return sorted;
+    }
+
+    /**
+     * @return The response of a signed in player request, or null if it failed.
+     */
+    @Nullable
+    private static JSONObject fetchSignedInPlayer(Route.CompiledRoute route, String videoId,
+                                                  Map<String, String> requestHeader) {
+        try {
+            byte[] body = PlaylistRoutes.videoBody(videoId);
+            HttpURLConnection connection = PlaylistRoutes.getConnection(route, requestHeader);
+            connection.setFixedLengthStreamingMode(body.length);
+            connection.getOutputStream().write(body);
+            final int responseCode = connection.getResponseCode();
+            if (responseCode == Requester.HTTP_STATUS_CODE_SUCCESS) {
+                return Requester.parseJSONObjectAndDisconnect(connection);
+            }
+            connection.disconnect();
+            Logger.printInfo(() -> "Signed in player request failed with code: " + responseCode);
+        } catch (Exception ex) {
+            Logger.printInfo(() -> "Signed in player request failed: " + videoId, ex);
+        }
+        return null;
+    }
+
+    /**
+     * @return The publish time of a video in seconds since the epoch, or null if it's not known.
+     */
+    @Nullable
+    private static Long fetchSignedInPublishTime(String videoId, Map<String, String> requestHeader) {
+        JSONObject json = fetchSignedInPlayer(GET_SIGNED_IN_PUBLISH_DATE, videoId, requestHeader);
+        JSONObject microformat = json == null ? null : json.optJSONObject("microformat");
+        JSONObject renderer = microformat == null ? null : microformat.optJSONObject("playerMicroformatRenderer");
+        String publishDate = renderer == null ? "" : renderer.optString("publishDate");
+        if (publishDate.isEmpty()) {
+            return null;
+        }
+        try {
+            // A date alone in some responses, otherwise a date and time with its offset.
+            return publishDate.length() == DATE_ONLY_LENGTH
+                    ? LocalDate.parse(publishDate).atStartOfDay().toEpochSecond(ZoneOffset.UTC)
+                    : OffsetDateTime.parse(publishDate).toEpochSecond();
+        } catch (Exception ex) {
+            Logger.printInfo(() -> "Publish date not parsed: " + publishDate, ex);
+            return null;
+        }
     }
 
     /**
      * @return The name and the id of the channel of a video, or null if they could not be fetched.
      */
     @Nullable
-    private static Pair<String, String> fetchChannel(String videoId) {
+    private static Pair<String, String> fetchChannel(String videoId, Map<String, String> requestHeader) {
+        JSONObject signedIn = fetchSignedInPlayer(GET_SIGNED_IN_VIDEO_CHANNEL, videoId, requestHeader);
+        JSONObject signedInDetails = signedIn == null ? null : signedIn.optJSONObject("videoDetails");
+        if (signedInDetails != null && signedInDetails.optString("channelId").startsWith(CHANNEL_ID_PREFIX)) {
+            return new Pair<>(signedInDetails.optString("author"), signedInDetails.optString("channelId"));
+        }
+        Logger.printDebug(() -> "Signed in player request has no channel: " + videoId);
+
         try {
             Pair<String, String> channelInfo = ChannelIdRequest.fetchRequestIfNeeded(videoId).getFuture()
                     .get(CHANNEL_FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -245,7 +344,7 @@ public final class OlderChannelVideosRequest {
                 foundChannelName = channelNames.getOrDefault(pageChannelId, "");
             }
             if (foundChannelId == null) {
-                Pair<String, String> channelInfo = fetchChannel(videoId);
+                Pair<String, String> channelInfo = fetchChannel(videoId, requestHeader);
                 if (channelInfo != null && channelInfo.second != null
                         && channelInfo.second.startsWith(CHANNEL_ID_PREFIX)) {
                     foundChannelId = channelInfo.second;
@@ -269,7 +368,7 @@ public final class OlderChannelVideosRequest {
                 return new Result(Status.OK, channelName, List.of());
             }
 
-            List<Video> olderByDate = findOlderByPublishTime(videoId, remaining, videos);
+            List<Video> olderByDate = findOlderByPublishTime(videoId, remaining, videos, requestHeader);
             if (olderByDate != null) {
                 return new Result(Status.OK, channelName, olderByDate);
             }
