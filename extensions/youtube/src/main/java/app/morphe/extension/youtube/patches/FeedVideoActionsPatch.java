@@ -364,7 +364,10 @@ public final class FeedVideoActionsPatch {
         return bytes;
     }
 
-    /** Description of the Save button of the player in English, if its labels are not found. */
+    /**
+     * Description of the Save button of the player in English. The labels are not found when the
+     * server sends the action bar as an inline resource, which the element hook does not get.
+     */
     private static final String ENGLISH_SAVE_BUTTON_DESCRIPTION = "save to playlist";
 
     /** Shorter labels could be part of the descriptions of other buttons. */
@@ -423,9 +426,6 @@ public final class FeedVideoActionsPatch {
         private static float downX;
         private static float downY;
         private static final Runnable longPress = SaveButtonLongPress::onLongPress;
-        /** Temporary: a held button whose description has this word, which is not recognized. */
-        private static final String DIAGNOSTIC_WORD = "save";
-        private static WeakReference<ComponentHost> diagnosticRef = new WeakReference<>(null);
 
         /**
          * @return If the touch is consumed.
@@ -443,16 +443,6 @@ public final class FeedVideoActionsPatch {
                         downX = event.getX();
                         downY = event.getY();
                         host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
-                    } else if (normalizeLabel(description).contains(DIAGNOSTIC_WORD)) {
-                        // Temporary: tells what the button is, if a Save button is not recognized.
-                        final String text = String.valueOf(description);
-                        diagnosticRef = new WeakReference<>(host);
-                        host.postDelayed(() -> {
-                            if (diagnosticRef.get() == host) {
-                                Utils.showToastLong("Watch later: " + saveButtonLabels.size()
-                                        + " Save labels found, button not recognized: " + text);
-                            }
-                        }, ViewConfiguration.getLongPressTimeout());
                     }
                     return false;
                 }
@@ -469,9 +459,6 @@ public final class FeedVideoActionsPatch {
                     return shown;
                 }
                 case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (host == diagnosticRef.get()) {
-                        diagnosticRef = new WeakReference<>(null);
-                    }
                     final boolean consume = shown && host == pressedRef.get();
                     if (host == pressedRef.get()) {
                         cancelPending();
@@ -501,8 +488,7 @@ public final class FeedVideoActionsPatch {
                 }
                 final String videoId = VideoInformation.getVideoId();
                 if (!VideoInformation.isVideoId(videoId)) {
-                    // Temporary: tells why the menu is not shown.
-                    Utils.showToastLong("Watch later: Save button recognized, but the video is not known");
+                    Logger.printDebug(() -> "Save button held, but the video is not known");
                     return;
                 }
                 shown = true;
