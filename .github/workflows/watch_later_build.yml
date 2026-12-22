@@ -73,10 +73,15 @@ jobs:
             tag="$tag-run$GITHUB_RUN_NUMBER"
           fi
 
+          # Each build has its own version, so Morphe Manager finds it as an update.
+          bundle_version="$version-wl.$GITHUB_RUN_NUMBER"
+          sed -i "s/^version = .*/version = $bundle_version/" gradle.properties
+
           {
             echo "skip=false"
             echo "tag=$tag"
             echo "version=$version"
+            echo "bundle_version=$bundle_version"
             echo "upstream=$upstream"
             echo "changes=$changes"
           } >> "$GITHUB_OUTPUT"
@@ -114,6 +119,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.sync.outputs.tag }}
           VERSION: ${{ steps.sync.outputs.version }}
+          BUNDLE_VERSION: ${{ steps.sync.outputs.bundle_version }}
           UPSTREAM: ${{ steps.sync.outputs.upstream }}
           CHANGES: ${{ steps.sync.outputs.changes }}
         run: |
@@ -128,10 +134,30 @@ jobs:
           Built from Morphe commit $UPSTREAM_REPO@${UPSTREAM:0:7} and the changes of $CHANGES_BRANCH (${CHANGES:0:7}).
 
           In Morphe Manager, replace the previous Morphe with Watch later source with this .mpp file, then patch YouTube again."
+          # Morphe Manager checks this file of the latest release for updates, as it checks
+          # patches-bundle.json of the official patches:
+          # https://github.com/<owner>/<repo>/releases/latest/download/patches-bundle.json
+          mpp_name=$(basename "${files[0]}")
+          python3 - "$mpp_name" <<'PY'
+          import datetime, json, os, sys
+          repo = os.environ["GITHUB_REPOSITORY"]
+          bundle = {
+              "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+              "description": "Morphe patches " + os.environ["VERSION"] + " with the Watch later changes.",
+              "download_url": f"https://github.com/{repo}/releases/download/{os.environ['TAG']}/{sys.argv[1]}",
+              "signature_download_url": "",
+              "version": os.environ["BUNDLE_VERSION"],
+              "public_key": "",
+          }
+          with open("patches-bundle.json", "w") as file:
+              json.dump(bundle, file, indent=2)
+          PY
+          cat patches-bundle.json
+
           # The release points to the commit of the changes, which is in this fork.
-          gh release create "$TAG" "${files[@]}" \
+          gh release create "$TAG" "${files[@]}" patches-bundle.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$CHANGES" \
-            --title "Morphe $VERSION with Watch later" \
+            --title "Morphe $BUNDLE_VERSION with Watch later" \
             --notes "$notes" \
             --latest
