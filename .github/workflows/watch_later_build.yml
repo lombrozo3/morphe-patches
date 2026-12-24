@@ -166,19 +166,20 @@ jobs:
             --latest
 
           # Morphe Manager reads a source added by its GitHub link from patches-bundle.json
-          # of the main branch, so the file there is updated to this release.
-          # It offers an update of an app only if CHANGELOG.md, next to it, lists a change
-          # for the app since the version the app was patched with, so this release is added.
-          gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=main" > old_changelog.json 2>/dev/null || echo '{}' > old_changelog.json
+          # of the main branch, so the file there is updated to this release. It offers an update
+          # of an app only if CHANGELOG.md, next to it, lists a change for the app since the version
+          # the app was patched with, so this release is added to it too.
+          git clone --quiet --depth 1 --branch main \
+            "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" main-branch
+          cp patches-bundle.json main-branch/patches-bundle.json
           python3 - <<'PY'
-          import base64, datetime, json, os, re
+          import datetime, os, re
           repo = os.environ["GITHUB_REPOSITORY"]
-          old = json.load(open("old_changelog.json"))
-          text = base64.b64decode(old.get("content", "")).decode() if old.get("content") else ""
-          # Only the releases of this fork, the newest first, as the file of Morphe is too large
-          # for the contents API and Morphe Manager reads only the releases since the installed one.
-          entries = [e for e in re.split(r"(?m)^(?=## \[)", text) if e.startswith("## [") and "-wl." not in e.split("\n", 1)[0]]
-          entries = [e for e in entries if "Watch later" in e][:29]
+          path = "main-branch/CHANGELOG.md"
+          text = open(path).read() if os.path.exists(path) else ""
+          # Only the releases of this fork, the newest first, as Morphe Manager reads only
+          # the releases since the version that an app was patched with.
+          entries = [e for e in re.split(r"(?m)^(?=## \[)", text) if e.startswith("## [") and "Watch later" in e][:29]
           version, tag = os.environ["BUNDLE_VERSION"], os.environ["TAG"]
           changes, morphe = os.environ["CHANGES"][:7], os.environ["VERSION"]
           date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
@@ -187,21 +188,11 @@ jobs:
                    f"* **YouTube - Feed video actions:** Watch later changes ({changes}) on Morphe patches {morphe}\n"
                    f"* **YouTube Music:** Morphe patches {morphe} with the Watch later changes\n"
                    f"* **Reddit:** Morphe patches {morphe} with the Watch later changes\n\n")
-          new_text = "# Changelog of Morphe with Watch later\n\n" + entry + "".join(entries)
-          payload = {
-              "message": f"chore: CHANGELOG.md for {version} [skip ci]",
-              "content": base64.b64encode(new_text.encode()).decode(),
-              "branch": "main",
-          }
-          if old.get("sha"):
-              payload["sha"] = old["sha"]
-          json.dump(payload, open("changelog_payload.json", "w"))
+          open(path, "w").write("# Changelog of Morphe with Watch later\n\n" + entry + "".join(entries))
           PY
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md" --input changelog_payload.json > /dev/null
-
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json?ref=main" -q .sha 2>/dev/null || true)
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json" \
-            -f message="chore: patches-bundle.json for $BUNDLE_VERSION [skip ci]" \
-            -f content="$(base64 -w0 patches-bundle.json)" \
-            -f branch=main \
-            ${sha:+-f sha="$sha"} > /dev/null
+          cd main-branch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add patches-bundle.json CHANGELOG.md
+          git commit --quiet -m "chore: patches-bundle.json and CHANGELOG.md for $BUNDLE_VERSION [skip ci]"
+          git push --quiet origin main
