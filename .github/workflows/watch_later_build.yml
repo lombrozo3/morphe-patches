@@ -134,9 +134,8 @@ jobs:
           Built from Morphe commit $UPSTREAM_REPO@${UPSTREAM:0:7} and the changes of $CHANGES_BRANCH (${CHANGES:0:7}).
 
           In Morphe Manager, replace the previous Morphe with Watch later source with this .mpp file, then patch YouTube again."
-          # Morphe Manager checks this file of the latest release for updates, as it checks
-          # patches-bundle.json of the official patches:
-          # https://github.com/<owner>/<repo>/releases/latest/download/patches-bundle.json
+          # Morphe Manager checks this file for updates, as it checks patches-bundle.json
+          # of the official patches. It's also in the release.
           mpp_name=$(basename "${files[0]}")
           python3 - "$mpp_name" <<'PY'
           import datetime, json, os, sys
@@ -161,3 +160,12 @@ jobs:
             --title "Morphe $BUNDLE_VERSION with Watch later" \
             --notes "$notes" \
             --latest
+
+          # Morphe Manager reads a source added by its GitHub link from patches-bundle.json
+          # of the main branch, so the file there is updated to this release.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json?ref=main" -q .sha 2>/dev/null || true)
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json" \
+            -f message="chore: patches-bundle.json for $BUNDLE_VERSION [skip ci]" \
+            -f content="$(base64 -w0 patches-bundle.json)" \
+            -f branch=main \
+            ${sha:+-f sha="$sha"} > /dev/null
