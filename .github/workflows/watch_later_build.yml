@@ -73,8 +73,12 @@ jobs:
             tag="$tag-run$GITHUB_RUN_NUMBER"
           fi
 
-          # Each build has its own version, so Morphe Manager finds it as an update.
-          bundle_version="$version-wl.$GITHUB_RUN_NUMBER"
+          # Each build has its own version, so Morphe Manager finds it as an update. It has no
+          # dash, as Morphe Manager treats a version with a dash as a pre-release. The patch number
+          # is the one of Morphe times 1000 and the build number, so the versions always go up:
+          # Morphe 2.7.0 and build 32 are 2.7.32, Morphe 2.7.1 and build 40 are 2.7.1040.
+          IFS=. read -r major minor patch <<< "${version%%-*}"
+          bundle_version="$major.$minor.$((patch * 1000 + GITHUB_RUN_NUMBER))"
           sed -i "s/^version = .*/version = $bundle_version/" gradle.properties
 
           {
@@ -163,6 +167,38 @@ jobs:
 
           # Morphe Manager reads a source added by its GitHub link from patches-bundle.json
           # of the main branch, so the file there is updated to this release.
+          # It offers an update of an app only if CHANGELOG.md, next to it, lists a change
+          # for the app since the version the app was patched with, so this release is added.
+          gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=main" > old_changelog.json 2>/dev/null || echo '{}' > old_changelog.json
+          python3 - <<'PY'
+          import base64, datetime, json, os, re
+          repo = os.environ["GITHUB_REPOSITORY"]
+          old = json.load(open("old_changelog.json"))
+          text = base64.b64decode(old.get("content", "")).decode() if old.get("content") else ""
+          # Only the releases of this fork, the newest first, as the file of Morphe is too large
+          # for the contents API and Morphe Manager reads only the releases since the installed one.
+          entries = [e for e in re.split(r"(?m)^(?=## \[)", text) if e.startswith("## [") and "-wl." not in e.split("\n", 1)[0]]
+          entries = [e for e in entries if "Watch later" in e][:29]
+          version, tag = os.environ["BUNDLE_VERSION"], os.environ["TAG"]
+          changes, morphe = os.environ["CHANGES"][:7], os.environ["VERSION"]
+          date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          entry = (f"## [{version}](https://github.com/{repo}/releases/tag/{tag}) ({date})\n\n"
+                   "### ✨ New Features\n\n"
+                   f"* **YouTube - Feed video actions:** Watch later changes ({changes}) on Morphe patches {morphe}\n"
+                   f"* **YouTube Music:** Morphe patches {morphe} with the Watch later changes\n"
+                   f"* **Reddit:** Morphe patches {morphe} with the Watch later changes\n\n")
+          new_text = "# Changelog of Morphe with Watch later\n\n" + entry + "".join(entries)
+          payload = {
+              "message": f"chore: CHANGELOG.md for {version} [skip ci]",
+              "content": base64.b64encode(new_text.encode()).decode(),
+              "branch": "main",
+          }
+          if old.get("sha"):
+              payload["sha"] = old["sha"]
+          json.dump(payload, open("changelog_payload.json", "w"))
+          PY
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md" --input changelog_payload.json > /dev/null
+
           sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json?ref=main" -q .sha 2>/dev/null || true)
           gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json" \
             -f message="chore: patches-bundle.json for $BUNDLE_VERSION [skip ci]" \
