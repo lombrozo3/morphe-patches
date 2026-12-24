@@ -144,9 +144,9 @@ jobs:
               "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
               "description": "Morphe patches " + os.environ["VERSION"] + " with the Watch later changes.",
               "download_url": f"https://github.com/{repo}/releases/download/{os.environ['TAG']}/{sys.argv[1]}",
-              "signature_download_url": "",
               "version": os.environ["BUNDLE_VERSION"],
-              "public_key": "",
+              # No signature and no public_key: the bundle is not signed, and Morphe Manager
+              # rejects an unsigned bundle if the file names any key, even an empty one.
           }
           with open("patches-bundle.json", "w") as file:
               json.dump(bundle, file, indent=2)

@@ -2,7 +2,5 @@
   "created_at": "2026-12-24T00:52:45",
   "description": "Morphe patches 2.7.0 with the Watch later changes.",
   "download_url": "https://github.com/lombrozo3/morphe-patches/releases/download/watch-later-v2.7.0-4914869-8ec0fed/patches-2.7.0-wl.30.mpp",
-  "signature_download_url": "",
-  "version": "2.7.0-wl.30",
-  "public_key": ""
+  "version": "2.7.0-wl.30"
 }
