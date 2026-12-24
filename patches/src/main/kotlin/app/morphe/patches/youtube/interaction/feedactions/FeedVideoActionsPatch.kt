@@ -86,6 +86,7 @@ val feedVideoActionsPatch = patch(
         PreferenceScreen.FEED_THUMBNAILS.addPreferences(
             SwitchPreference("morphe_feed_watch_later_button", summary = true),
             SwitchPreference("morphe_feed_watch_later_bulk_select", summary = true),
+            SwitchPreference("morphe_feed_watch_later_player_save_button", summary = true),
         )
 
         // The root host of each video is found by the layout hook of feedVideoCardsHookPatch,

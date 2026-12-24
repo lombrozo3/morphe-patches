@@ -121,6 +121,10 @@ public final class FeedVideoActionsPatch {
     private static final boolean WATCH_LATER_BUTTON = isPatchIncluded() && Settings.FEED_WATCH_LATER_BUTTON.get();
     /** Tapping and holding the check mark of a saved video selects videos to remove from Watch later together. */
     private static final boolean BULK_SELECT = WATCH_LATER_BUTTON && Settings.FEED_WATCH_LATER_BULK_SELECT.get();
+    /** Tapping the Save button of the player saves to or removes from Watch later. */
+    private static final boolean PLAYER_SAVE_BUTTON = WATCH_LATER_BUTTON && Settings.FEED_WATCH_LATER_PLAYER_SAVE_BUTTON.get();
+    /** If the Save button of the player is changed, by tapping or by tapping and holding it. */
+    private static final boolean SAVE_BUTTON_TOUCH = BULK_SELECT || PLAYER_SAVE_BUTTON;
     /** Also used by FeedVideoCardsPatch, which checks the cards only if a feature needs them. */
     public static final boolean QUEUE_BUTTON_ENABLED = Settings.NATIVE_QUEUE_THUMBNAIL_BUTTON.get()
             && AddToQueuePatch.isPatchIncluded() && NativePlaylistQueuePatch.isPatchIncluded();
@@ -332,7 +336,7 @@ public final class FeedVideoActionsPatch {
      * The element is not changed.
      */
     public static byte[] onElementLoaded(byte[] bytes) {
-        if (!BULK_SELECT) {
+        if (!SAVE_BUTTON_TOUCH) {
             return bytes;
         }
         try {
@@ -440,12 +444,15 @@ public final class FeedVideoActionsPatch {
                     shown = false;
                     CharSequence description = host.getContentDescription();
                     if (isSaveButtonDescription(description)) {
+                        // Without the menu, only taps are changed.
                         pressedRef = new WeakReference<>(host);
                         downRawX = event.getRawX();
                         downRawY = event.getRawY();
                         downX = event.getX();
                         downY = event.getY();
-                        host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                        if (BULK_SELECT) {
+                            host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                        }
                     }
                     return false;
                 }
@@ -462,16 +469,84 @@ public final class FeedVideoActionsPatch {
                     return shown;
                 }
                 case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    final boolean consume = shown && host == pressedRef.get();
-                    if (host == pressedRef.get()) {
-                        cancelPending();
-                        shown = false;
+                    if (host != pressedRef.get()) {
+                        return false;
                     }
-                    return consume;
+                    final boolean wasShown = shown;
+                    cancelPending();
+                    shown = false;
+                    if (wasShown) {
+                        return true;
+                    }
+                    if (PLAYER_SAVE_BUTTON && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        // A tap, not moved: saves to or removes from Watch later instead of Save to playlist.
+                        cancelButtonTouch(host);
+                        toggleWatchLater();
+                        return true;
+                    }
+                    return false;
                 }
                 default -> {
                     return shown && host == pressedRef.get();
                 }
+            }
+        }
+
+        /**
+         * The button is no longer pressed, and does not run its tap action.
+         */
+        private static void cancelButtonTouch(ComponentHost host) {
+            final long now = SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
+            dispatchingCancel = true;
+            try {
+                host.dispatchTouchEvent(cancel);
+            } finally {
+                dispatchingCancel = false;
+                cancel.recycle();
+            }
+        }
+
+        /** The video to save or remove when the saved videos are loaded. */
+        @Nullable
+        private static String pendingToggleVideoId;
+
+        private static void toggleWatchLater() {
+            final String videoId = VideoInformation.getVideoId();
+            if (!VideoInformation.isVideoId(videoId)) {
+                Logger.printDebug(() -> "Save button tapped, but the video is not known");
+                return;
+            }
+            if (AuthUtils.isNotLoggedIn()) {
+                Utils.showSnackbarShort(str("morphe_queue_manager_check_failed_auth"));
+                return;
+            }
+            if (!savedVideosLoaded) {
+                // If the video is saved is not known yet.
+                pendingToggleVideoId = videoId;
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_player_save_loading"));
+                if (!savedVideosFetching) {
+                    savedVideosFetchTime = 0;
+                }
+                fetchSavedVideosIfNeeded();
+                return;
+            }
+            runVideoCommand(videoId, false);
+        }
+
+        /**
+         * Called when the saved videos are loaded, or could not be loaded.
+         */
+        static void onSavedVideosLoaded(boolean loaded) {
+            final String videoId = pendingToggleVideoId;
+            pendingToggleVideoId = null;
+            if (videoId == null) {
+                return;
+            }
+            if (loaded) {
+                runVideoCommand(videoId, false);
+            } else {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_player_save_failed"));
             }
         }
 
@@ -497,17 +572,7 @@ public final class FeedVideoActionsPatch {
                 shown = true;
                 host.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
 
-                // The button is no longer pressed, and does not run its tap action.
-                final long now = SystemClock.uptimeMillis();
-                MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
-                dispatchingCancel = true;
-                try {
-                    host.dispatchTouchEvent(cancel);
-                } finally {
-                    dispatchingCancel = false;
-                    cancel.recycle();
-                }
-
+                cancelButtonTouch(host);
                 BulkSelect.showPlayerMenu(videoId);
             } catch (Exception ex) {
                 Logger.printException(() -> "Save button long press failure", ex);
@@ -1637,7 +1702,7 @@ public final class FeedVideoActionsPatch {
      * @return If the touch was handled and must not be given to the children.
      */
     public static boolean onComponentHostTouch(ComponentHost host, MotionEvent event) {
-        if (BULK_SELECT && !dispatchingCancel && SaveButtonLongPress.onTouch(host, event)) {
+        if (SAVE_BUTTON_TOUCH && !dispatchingCancel && SaveButtonLongPress.onTouch(host, event)) {
             return true;
         }
         if (!ENABLED || dispatchingCancel
@@ -2062,6 +2127,9 @@ public final class FeedVideoActionsPatch {
                 savedVideosFetching = false;
                 if (changes != savedVideosChanges.get()) {
                     savedVideosFetchTime = 0; // The list may not have the change, so it's loaded again.
+                    if (SaveButtonLongPress.pendingToggleVideoId != null) {
+                        fetchSavedVideosIfNeeded();
+                    }
                 } else if (videos != null) {
                     savedVideos.clear();
                     savedVideos.putAll(videos);
@@ -2071,6 +2139,9 @@ public final class FeedVideoActionsPatch {
                         setSaveButtonState(entry.getKey(), entry.getValue());
                     }
                     pendingSaveButtons.clear();
+                }
+                if (changes == savedVideosChanges.get()) {
+                    SaveButtonLongPress.onSavedVideosLoaded(videos != null);
                 }
             });
         });
