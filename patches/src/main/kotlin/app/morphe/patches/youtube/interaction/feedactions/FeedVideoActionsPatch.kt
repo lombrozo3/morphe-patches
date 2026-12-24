@@ -9,6 +9,7 @@ package app.morphe.patches.youtube.interaction.feedactions
 
 import app.morphe.patcher.patch.patch
 import app.morphe.patches.all.misc.resources.addResourcesPatch
+import app.morphe.patches.shared.misc.proto.hookElement
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.youtube.layout.flyout.flyoutPatch
 import app.morphe.patches.youtube.misc.auth.authHookPatch
@@ -18,6 +19,7 @@ import app.morphe.patches.youtube.misc.feedcards.feedVideoCardsHookPatch
 import app.morphe.patches.youtube.misc.litho.rendernext.hookRenderNextTouch
 import app.morphe.patches.youtube.misc.litho.rendernext.hookTouch
 import app.morphe.patches.youtube.misc.navigation.browseIdHookPatch
+import app.morphe.patches.youtube.misc.proto.elementProtoParserHookPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
@@ -64,6 +66,8 @@ val feedVideoActionsPatch = patch(
         commandRouterHookPatch,
         // Loads the videos of the Watch later playlist, to show if the video is saved.
         authHookPatch,
+        // Finds the labels of the Save button of the player, for its tap and hold menu.
+        elementProtoParserHookPatch,
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE)
@@ -74,12 +78,17 @@ val feedVideoActionsPatch = patch(
         )
 
         PreferenceScreen.FEED_THUMBNAILS.addPreferences(
-            SwitchPreference("morphe_feed_watch_later_button", summary = true)
+            SwitchPreference("morphe_feed_watch_later_button", summary = true),
+            SwitchPreference("morphe_feed_watch_later_bulk_select", summary = true),
+            SwitchPreference("morphe_feed_watch_later_player_save_button", summary = true),
         )
 
         // The root host of each video is found by the layout hook of feedVideoCardsHookPatch,
         // which gives every laid out card to the extension with FeedVideoCardsPatch.onCardLaidOut,
         // so no layout hook of this patch is needed.
+
+        // The element of the action bar of the player has the labels of its Save button.
+        hookElement("$EXTENSION_CLASS->onElementLoaded")
 
         setExtensionIsPatchIncluded(EXTENSION_CLASS)
     }
