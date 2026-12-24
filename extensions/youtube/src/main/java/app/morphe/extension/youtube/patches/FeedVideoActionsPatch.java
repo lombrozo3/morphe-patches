@@ -1878,7 +1878,7 @@ public final class FeedVideoActionsPatch {
      *
      * @return If the touch was handled and must not be given to the children.
      */
-    public static boolean onViewGroupTouch(ViewGroup host, MotionEvent event) {
+    public static boolean onComponentHostTouch(ViewGroup host, MotionEvent event) {
         if (SAVE_BUTTON_TOUCH && !dispatchingCancel && SaveButtonLongPress.onTouch(host, event)) {
             return true;
         }
@@ -2003,7 +2003,7 @@ public final class FeedVideoActionsPatch {
                 }
             }
         } catch (Exception ex) {
-            Logger.printException(() -> "onViewGroupTouch failure", ex);
+            Logger.printException(() -> "onComponentHostTouch failure", ex);
             resetGesture();
         }
         return false;
