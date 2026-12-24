@@ -2900,7 +2900,7 @@ public final class FeedVideoActionsPatch {
                                 .setRemovedVideoId(videoId));
                         // The save buttons of the video are updated the same as by the menu items.
                         String entityKey = EntityKeys.videoKey(EntityKeys.SAVE_TO_PLAYLIST_LIST_ENTITY_TYPE, videoId);
-                        edit.addClientActions(saveButtonStateCommand(entityKey,
+                        edit.addClientActions(SaveToWatchLaterPatch.saveButtonStateCommand(entityKey,
                                 PlaylistQueueRenderer.SaveToPlaylistListEntityUpdateCommand.Action.REMOVE));
                     }
                     var command = PlaylistQueueRenderer.NavigationEndpoint.newBuilder()
