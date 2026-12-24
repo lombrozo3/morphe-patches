@@ -376,13 +376,13 @@ public final class FeedVideoCardsPatch {
      *         or null if it's not known yet, or the card is a playlist or a mix.
      */
     @Nullable
-    public static String findGridCardVideoId(ComponentHost card) {
+    public static String findGridCardVideoId(ViewGroup card) {
         String videoId = findVideoId(card, card);
         return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
     }
 
     @Nullable
-    public static String getCardVideoId(ComponentHost host) {
+    public static String getCardVideoId(ViewGroup host) {
         String videoId = cardVideoIds.get(host);
         return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
     }

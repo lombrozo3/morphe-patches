@@ -2899,8 +2899,7 @@ public final class FeedVideoActionsPatch {
                                 .setAction(PlaylistEdit.PlaylistEditActionType.ACTION_REMOVE_VIDEO_BY_VIDEO_ID_VALUE)
                                 .setRemovedVideoId(videoId));
                         // The save buttons of the video are updated the same as by the menu items.
-                        String entityKey = FeedCardLayoutPatch.videoEntityKey(videoId,
-                                FeedCardLayoutPatch.SAVE_TO_PLAYLIST_LIST_ENTITY_TYPE);
+                        String entityKey = EntityKeys.videoKey(EntityKeys.SAVE_TO_PLAYLIST_LIST_ENTITY_TYPE, videoId);
                         edit.addClientActions(saveButtonStateCommand(entityKey,
                                 PlaylistQueueRenderer.SaveToPlaylistListEntityUpdateCommand.Action.REMOVE));
                     }
