@@ -678,8 +678,7 @@ public final class FeedVideoActionsPatch {
                 return nextButtonIndex;
             }
             if (removeOlderIcon == null) {
-                removeOlderIcon = ResourceUtils.getDrawable(USE_EXPERIMENTAL_ICONS
-                        ? "yt_outline_experimental_circle_slash_vd_theme_24" : "yt_outline_trash_can_black_24");
+                removeOlderIcon = ResourceUtils.getDrawable("yt_outline_trash_can_black_24");
             }
             return FlyoutUtils.addFlyoutButton(
                     flyoutPanel,
