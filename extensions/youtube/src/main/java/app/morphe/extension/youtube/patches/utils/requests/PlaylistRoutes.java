@@ -79,6 +79,22 @@ public final class PlaylistRoutes {
                     + ",continuationContents.playlistVideoListContinuation(" + PLAYLIST_VIDEO_FIELDS + ")&prettyPrint=false"
     ).compile();
 
+    private static final String PLAYLIST_VIDEO_CHANNEL_FIELDS =
+            "contents.playlistVideoRenderer(videoId,setVideoId,title,videoInfo,shortBylineText.runs(text,navigationEndpoint.browseEndpoint.browseId))"
+                    + ",continuations";
+    private static final String PLAYLIST_VIDEO_CHANNEL_LIST_FIELDS =
+            "playlistVideoListRenderer(" + PLAYLIST_VIDEO_CHANNEL_FIELDS + ")";
+
+    /**
+     * The ids and titles of the videos of a playlist, with the name and the id of the channel of each video.
+     */
+    public static final Route.CompiledRoute BROWSE_PLAYLIST_VIDEO_CHANNELS = new Route(
+            Route.Method.POST,
+            "browse?fields=contents.singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer"
+                    + ".contents(" + PLAYLIST_VIDEO_CHANNEL_LIST_FIELDS + ",itemSectionRenderer.contents." + PLAYLIST_VIDEO_CHANNEL_LIST_FIELDS + ")"
+                    + ",continuationContents.playlistVideoListContinuation(" + PLAYLIST_VIDEO_CHANNEL_FIELDS + ")&prettyPrint=false"
+    ).compile();
+
     private static final String PLAYLIST_SEARCH_VIDEO_FIELDS =
             "contents.playlistVideoRenderer(videoId,title,thumbnail,lengthText,shortBylineText.runs.text,videoInfo)"
                     + ",continuations";

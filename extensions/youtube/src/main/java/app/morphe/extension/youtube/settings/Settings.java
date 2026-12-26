@@ -273,6 +273,8 @@ public class Settings extends SharedYouTubeSettings {
     public static final BooleanSetting OPEN_CHANNEL_OF_LIVE_AVATAR = new BooleanSetting("morphe_open_channel_of_live_avatar", FALSE);
     public static final BooleanSetting FEED_LONG_PRESS_MENU = new BooleanSetting("morphe_feed_long_press_menu", FALSE, true);
     public static final BooleanSetting FEED_WATCH_LATER_BUTTON = new BooleanSetting("morphe_feed_watch_later_button", FALSE, true);
+    public static final BooleanSetting FEED_WATCH_LATER_PLAYER_SAVE_BUTTON = new BooleanSetting("morphe_feed_watch_later_player_save_button", TRUE, true, parent(FEED_WATCH_LATER_BUTTON));
+    public static final BooleanSetting FEED_WATCH_LATER_BULK_SELECT = new BooleanSetting("morphe_feed_watch_later_bulk_select", TRUE, true, parent(FEED_WATCH_LATER_BUTTON));
     public static final BooleanSetting FEED_THUMBNAIL_SCRUB = new BooleanSetting("morphe_feed_thumbnail_scrub", FALSE, true);
     public static final BooleanSetting FEED_THUMBNAIL_SCRUB_OPEN_ON_RELEASE = new BooleanSetting("morphe_feed_thumbnail_scrub_open_on_release", TRUE, parent(FEED_THUMBNAIL_SCRUB));
     public static final StringSetting FEED_MENU_BUTTON_DESCRIPTION = new StringSetting("morphe_feed_menu_button_description", "", false, ImportExport.EXCLUDE);

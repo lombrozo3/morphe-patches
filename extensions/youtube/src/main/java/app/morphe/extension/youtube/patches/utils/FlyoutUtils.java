@@ -1170,6 +1170,16 @@ public final class FlyoutUtils {
                 );
             }
 
+            // Only in the menus of the videos of the Watch later playlist.
+            if (FeedVideoActionsPatch.isPatchIncluded() && !flyoutVideoId.isEmpty()) {
+                nextButtonIndex = FeedVideoActionsPatch.addWatchLaterFlyoutButton(
+                        flyoutPanel,
+                        nextButtonIndex,
+                        flyoutVideoId,
+                        senderViewRef.get()
+                );
+            }
+
             nextButtonIndex = ChannelWhitelist.addFlyoutButtons(flyoutPanel, nextButtonIndex, isMyTabHistoryFlyout);
         } else if (PlaylistCleanupPatch.isPatchIncluded()) {
             nextButtonIndex = PlaylistCleanupPatch.addFlyoutButton(flyoutPanel, nextButtonIndex);

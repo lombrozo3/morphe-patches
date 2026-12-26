@@ -222,6 +222,34 @@ Export folder: %s"</string>
     <string name="morphe_feed_long_press_menu_summary">Tapping and holding anywhere on a feed video opens its menu</string>
     <string name="morphe_feed_watch_later_button_title">Show Watch later button on thumbnails</string>
     <string name="morphe_feed_watch_later_button_summary">A Watch later button is shown on the thumbnails of feed videos, with a check mark if the video is saved. Tapping it saves or removes the video, and tapping and holding it opens Save to playlist</string>
+    <string name="morphe_feed_watch_later_bulk_select_title">Watch later button menu</string>
+    <string name="morphe_feed_watch_later_bulk_select_summary">Tapping and holding the Watch later button of a video, or the Save button of the player, shows a menu: remove the video and the older videos of its channel from Watch later, select several saved videos to remove together, or save to a playlist</string>
+    <string name="morphe_feed_watch_later_player_save_button_title">Save button saves to Watch later</string>
+    <string name="morphe_feed_watch_later_player_save_button_summary">Tapping the Save button below the player saves the video to Watch later, or removes it if it\'s saved. Tapping and holding it shows the Watch later button menu, with Save to playlist</string>
+    <string name="morphe_feed_watch_later_player_save_loading">Loading Watch later…</string>
+    <string name="morphe_feed_watch_later_player_save_failed">Could not load Watch later</string>
+    <string name="morphe_feed_watch_later_menu_remove_older">Remove all from Watch Later</string>
+    <string name="morphe_feed_watch_later_menu_select">Select videos</string>
+    <string name="morphe_feed_watch_later_menu_save_to_playlist">Save to playlist</string>
+    <string name="morphe_feed_watch_later_older_finding">Finding the videos of this channel in Watch later…</string>
+    <string name="morphe_feed_watch_later_older_none">No videos of this channel in Watch later, up to this one</string>
+    <string name="morphe_feed_watch_later_older_failed">Could not load Watch later or the uploads of the channel</string>
+    <string name="morphe_feed_watch_later_older_unknown">The upload order of this video is not known</string>
+    <string name="morphe_feed_watch_later_older_channel_unknown">The channel of this video could not be found</string>
+    <string name="morphe_feed_watch_later_older_this_channel">this channel</string>
+    <string name="morphe_feed_watch_later_older_list_title">Remove %1$s videos of %2$s from Watch later?</string>
+    <string name="morphe_feed_watch_later_older_remove_count">Remove %s</string>
+    <string name="morphe_feed_watch_later_older_tick_all">Tick all</string>
+    <string name="morphe_feed_watch_later_older_untick_all">Untick all</string>
+    <string name="morphe_feed_watch_later_bulk_selected">%s selected</string>
+    <string name="morphe_feed_watch_later_bulk_select_all">Select all</string>
+    <string name="morphe_feed_watch_later_bulk_remove">Remove</string>
+    <string name="morphe_feed_watch_later_bulk_cancel">Cancel</string>
+    <string name="morphe_feed_watch_later_bulk_confirm_title">Remove from Watch later?</string>
+    <string name="morphe_feed_watch_later_bulk_confirm_message">%s videos will be removed from Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_removed">Removed %s videos from Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_not_saved">This video is not in Watch later</string>
+    <string name="morphe_feed_watch_later_bulk_none_selected">No videos selected</string>
 
     <!-- interaction.hapticfeedback.disableHapticFeedbackPatch -->
     <string name="morphe_disable_haptic_feedback_title">Haptic feedback</string>

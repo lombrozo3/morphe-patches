@@ -382,6 +382,26 @@ public final class FeedVideoCardsPatch {
     }
 
     /**
+     * @return The video of the card that was found when the card was laid out, or null if it's not known,
+     *         or the card is a playlist or a mix.
+     */
+    /**
+     * @return The video of a card of a row of a grid, found by the texts the card shows,
+     *         or null if it's not known yet, or the card is a playlist or a mix.
+     */
+    @Nullable
+    public static String findGridCardVideoId(ViewGroup card) {
+        String videoId = findVideoId(card, card);
+        return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
+    }
+
+    @Nullable
+    public static String getCardVideoId(ViewGroup host) {
+        String videoId = cardVideoIds.get(host);
+        return videoId == null || PLAYLIST.equals(videoId) || NOT_READY.equals(videoId) ? null : videoId;
+    }
+
+    /**
      * @return If the card is a live video, which has no like count yet and shows its number of viewers.
      */
     public static boolean isLiveCard(ViewGroup host) {
@@ -2180,6 +2200,7 @@ public final class FeedVideoCardsPatch {
                                 FeedViewCountPatch.onCardLaidOut(previous, null, null);
                             }
                             FeedViewCountPatch.onRowThumbnailLaidOut(previous, null, null);
+                            FeedVideoActionsPatch.onGridCardRemoved(previous);
                         }
                     }
                 }
@@ -2212,6 +2233,9 @@ public final class FeedVideoCardsPatch {
                     FeedEngagementCountsPatch.onCardLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId, sideFrame);
                     if (card == sideThumbnail || sideFrame != null) {
                         FeedViewCountPatch.onRowThumbnailLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId, sideFrame);
+                    } else if (card != root) {
+                        // A card of a row of a grid, such as on the Videos tab of a channel.
+                        FeedVideoActionsPatch.onGridCardLaidOut(card, PLAYLIST.equals(cardId) ? null : cardId);
                     }
                 }
                 // Not the video of a card with the thumbnail beside the texts.

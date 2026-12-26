@@ -8,6 +8,10 @@
 
 package app.morphe.extension.youtube.patches;
 
+import static app.morphe.extension.shared.StringRef.str;
+
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
@@ -15,6 +19,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.LocaleList;
@@ -24,13 +29,16 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.support.v7.widget.RecyclerView;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -41,8 +49,10 @@ import com.google.protobuf.MessageLite;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -64,13 +74,21 @@ import app.morphe.extension.shared.ui.DrawableContainer;
 import app.morphe.extension.shared.ui.TranslucentDrawable;
 import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.shared.ui.ViewParents;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ButtonViewModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.Element;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ElementModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.ToggleButtonViewModel;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.VideoActionBarItem;
+import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass.VideoActionBarItemContent;
 import app.morphe.extension.youtube.innertube.PlaylistEdit;
+import app.morphe.extension.youtube.patches.components.WatchedVideoFilter;
 import app.morphe.extension.youtube.patches.queue.NativePlaylistQueuePatch;
 import app.morphe.extension.youtube.patches.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.youtube.patches.utils.EntityKeys;
 import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
 import app.morphe.extension.youtube.patches.utils.requests.GetPlaylistItemsRequest;
+import app.morphe.extension.youtube.patches.utils.requests.OlderChannelVideosRequest;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.NavigationBar;
 
@@ -104,6 +122,12 @@ public final class FeedVideoActionsPatch {
 
     private static final boolean LONG_PRESS_MENU = isPatchIncluded() && Settings.FEED_LONG_PRESS_MENU.get();
     private static final boolean WATCH_LATER_BUTTON = isPatchIncluded() && Settings.FEED_WATCH_LATER_BUTTON.get();
+    /** Tapping and holding the check mark of a saved video selects videos to remove from Watch later together. */
+    private static final boolean BULK_SELECT = WATCH_LATER_BUTTON && Settings.FEED_WATCH_LATER_BULK_SELECT.get();
+    /** Tapping the Save button of the player saves to or removes from Watch later. */
+    private static final boolean PLAYER_SAVE_BUTTON = WATCH_LATER_BUTTON && Settings.FEED_WATCH_LATER_PLAYER_SAVE_BUTTON.get();
+    /** If the Save button of the player is changed, by tapping or by tapping and holding it. */
+    private static final boolean SAVE_BUTTON_TOUCH = BULK_SELECT || PLAYER_SAVE_BUTTON;
     /** Also used by FeedVideoCardsPatch, which checks the cards only if a feature needs them. */
     public static final boolean QUEUE_BUTTON_ENABLED = Settings.NATIVE_QUEUE_THUMBNAIL_BUTTON.get()
             && AddToQueuePatch.isPatchIncluded() && NativePlaylistQueuePatch.isPatchIncluded();
@@ -195,6 +219,25 @@ public final class FeedVideoActionsPatch {
 
     /** Root hosts that currently show a video. Used only on the main thread. */
     private static final Map<ViewGroup, VideoCard> cards = new WeakHashMap<>();
+    /**
+     * Cards of a row of a grid, which are inside a root host around the whole row, such as on the
+     * Videos tab of a channel on tablets and on some phones. They are found by {@link FeedVideoCardsPatch},
+     * and get their own buttons and touches. Used only on the main thread.
+     */
+    private static final Set<ViewGroup> gridCards = Collections.newSetFromMap(new WeakHashMap<>());
+    /** The browse id of the page of a channel, which is its channel id. */
+    private static final String CHANNEL_BROWSE_ID_PREFIX = "UC";
+    /** A card of a grid can be narrower than a full width card, such as two columns on a phone. */
+    private static final int MIN_GRID_CARD_WIDTH_DP = 120;
+    /**
+     * The menu button of a card of a grid, such as the "..." button on the Videos tab of a channel,
+     * is next to the title, a little further from the edge of the narrower card.
+     */
+    private static final float GRID_MENU_BUTTON_MIN_CENTER_X = 0.7f;
+    /** Hosts around the cards of a row of a grid that are searched for the cards. */
+    private static final int MAX_GRID_ROW_DEPTH = 6;
+    /** Height of the texts of a card of a grid below its thumbnail, at most. */
+    private static final int MAX_GRID_CARD_DETAILS_DP = 220;
 
     private static WeakReference<ViewGroup> gestureHostRef = new WeakReference<>(null);
     private static WeakReference<ViewParent> disallowInterceptParentRef = new WeakReference<>(null);
@@ -318,6 +361,339 @@ public final class FeedVideoActionsPatch {
                 down.recycle();
                 up.recycle();
             }
+        }
+    }
+
+    /** Text of the element of the action bar of the player, below the video. */
+    private static final String VIDEO_ACTION_BAR_TEXT = "video_action_bar.e";
+
+    /**
+     * Labels of the Save button of the action bar of the player, saved and not saved,
+     * which the button has as its description. Found from the elements, so in any language.
+     */
+    private static final Set<String> saveButtonLabels = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Injection point.
+     * <p>
+     * Finds the labels of the Save button of the player, for its tap and hold menu.
+     * The element is not changed.
+     */
+    public static byte[] onElementLoaded(byte[] bytes) {
+        if (!SAVE_BUTTON_TOUCH) {
+            return bytes;
+        }
+        try {
+            if (!FeedVideoCardsPatch.getElementText(bytes).contains(VIDEO_ACTION_BAR_TEXT)) {
+                return bytes;
+            }
+            ElementModel model = Element.parseFrom(bytes).getType().getComponentType().getModel();
+            List<VideoActionBarItem> actions;
+            if (model.hasVideoActionBarModel()) {
+                actions = new ArrayList<>(model.getVideoActionBarModel().getVideoActionBarData().getActionsList());
+                // The newer layout of some accounts has its buttons one message deeper.
+                actions.addAll(model.getVideoActionBarModel().getVideoActionBarDataHolder()
+                        .getVideoActionBarData().getActionsList());
+            } else if (model.getLockupModel().getViewModel().hasVideoActionBarViewModel()) {
+                actions = model.getLockupModel().getViewModel().getVideoActionBarViewModel().getActionsList();
+            } else {
+                return bytes;
+            }
+            for (VideoActionBarItem action : actions) {
+                VideoActionBarItemContent content = action.getContent();
+                addSaveButtonLabels(content);
+                if (content.hasOverflow()) {
+                    // The minimal layout shows some of the buttons of its overflow menu.
+                    for (VideoActionBarItemContent item : content.getOverflow().getShownItemsList()) {
+                        addSaveButtonLabels(item);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "onElementLoaded failure", ex);
+        }
+        return bytes;
+    }
+
+    /**
+     * Description of the Save button of the player in English. The labels are not found when the
+     * server sends the action bar as an inline resource, which the element hook does not get.
+     */
+    private static final String ENGLISH_SAVE_BUTTON_DESCRIPTION = "save to playlist";
+
+    /** Shorter labels could be part of the descriptions of other buttons. */
+    private static final int MIN_SAVE_LABEL_LENGTH = 3;
+
+    private static String normalizeLabel(@Nullable CharSequence label) {
+        return label == null ? "" : label.toString().trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * @return If the description of a view is of the Save button: one of its labels,
+     *         or a description that starts with one, such as the label and the state of the button.
+     */
+    private static boolean isSaveButtonDescription(@Nullable CharSequence description) {
+        String normalized = normalizeLabel(description);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        if (normalized.startsWith(ENGLISH_SAVE_BUTTON_DESCRIPTION)) {
+            return true;
+        }
+        for (String label : saveButtonLabels) {
+            if (normalized.equals(label) || normalized.startsWith(label)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void addSaveButtonLabels(VideoActionBarItemContent content) {
+        if (!content.hasSaveButton()) {
+            return;
+        }
+        ToggleButtonViewModel toggle = content.getSaveButton().getToggleButtonViewModel().getToggleButtonViewModel();
+        for (ButtonViewModel button : List.of(toggle.getDefaultButtonViewModel().getButtonViewModel(),
+                toggle.getToggledButtonViewModel().getButtonViewModel())) {
+            for (String label : List.of(button.getAccessibilityText(), button.getTitle())) {
+                String normalized = normalizeLabel(label);
+                if (normalized.length() >= MIN_SAVE_LABEL_LENGTH && saveButtonLabels.add(normalized)) {
+                    Logger.printDebug(() -> "Save button label: " + normalized);
+                }
+            }
+        }
+    }
+
+    /**
+     * Shows the Watch later button menu by tapping and holding the Save button of the player.
+     * Tapping the Save button still opens Save to playlist. Used only on the main thread.
+     */
+    private static final class SaveButtonLongPress {
+        private static WeakReference<ViewGroup> pressedRef = new WeakReference<>(null);
+        /** If the menu was shown, so the rest of the touch is not given to the button. */
+        private static boolean shown;
+        private static float downRawX;
+        private static float downRawY;
+        private static float downX;
+        private static float downY;
+        private static final Runnable longPress = SaveButtonLongPress::onLongPress;
+
+        /**
+         * @return If the touch is consumed.
+         */
+        static boolean onTouch(ViewGroup host, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    cancelPending();
+                    shown = false;
+                    CharSequence description = host.getContentDescription();
+                    if (isSaveButtonDescription(description)) {
+                        // Without the menu, only taps are changed.
+                        pressedRef = new WeakReference<>(host);
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        downX = event.getX();
+                        downY = event.getY();
+                        if (BULK_SELECT) {
+                            host.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                        }
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (host != pressedRef.get()) {
+                        return false;
+                    }
+                    if (!shown) {
+                        final int slop = ViewConfiguration.get(host.getContext()).getScaledTouchSlop();
+                        if (Math.abs(event.getRawX() - downRawX) > slop || Math.abs(event.getRawY() - downRawY) > slop) {
+                            cancelPending();
+                        }
+                    }
+                    return shown;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (host != pressedRef.get()) {
+                        return false;
+                    }
+                    final boolean wasShown = shown;
+                    cancelPending();
+                    shown = false;
+                    if (wasShown) {
+                        return true;
+                    }
+                    if (PLAYER_SAVE_BUTTON && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        // A tap, not moved: saves to or removes from Watch later instead of Save to playlist.
+                        cancelButtonTouch(host);
+                        toggleWatchLater();
+                        return true;
+                    }
+                    return false;
+                }
+                default -> {
+                    return shown && host == pressedRef.get();
+                }
+            }
+        }
+
+        /**
+         * The button is no longer pressed, and does not run its tap action.
+         */
+        private static void cancelButtonTouch(ViewGroup host) {
+            final long now = SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
+            dispatchingCancel = true;
+            try {
+                host.dispatchTouchEvent(cancel);
+            } finally {
+                dispatchingCancel = false;
+                cancel.recycle();
+            }
+        }
+
+        /** The video to save or remove when the saved videos are loaded. */
+        @Nullable
+        private static String pendingToggleVideoId;
+
+        private static void toggleWatchLater() {
+            final String videoId = VideoInformation.getVideoId();
+            if (!VideoInformation.isVideoId(videoId)) {
+                Logger.printDebug(() -> "Save button tapped, but the video is not known");
+                return;
+            }
+            if (AuthUtils.isNotLoggedIn()) {
+                Utils.showSnackbarShort(str("morphe_queue_manager_check_failed_auth"));
+                return;
+            }
+            if (!savedVideosLoaded) {
+                // If the video is saved is not known yet.
+                pendingToggleVideoId = videoId;
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_player_save_loading"));
+                if (!savedVideosFetching) {
+                    savedVideosFetchTime = 0;
+                }
+                fetchSavedVideosIfNeeded();
+                return;
+            }
+            runVideoCommand(videoId, false);
+        }
+
+        /**
+         * Called when the saved videos are loaded, or could not be loaded.
+         */
+        static void onSavedVideosLoaded(boolean loaded) {
+            final String videoId = pendingToggleVideoId;
+            pendingToggleVideoId = null;
+            if (videoId == null) {
+                return;
+            }
+            if (loaded) {
+                runVideoCommand(videoId, false);
+            } else {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_player_save_failed"));
+            }
+        }
+
+        private static void cancelPending() {
+            ViewGroup pressed = pressedRef.get();
+            if (pressed != null) {
+                pressed.removeCallbacks(longPress);
+            }
+            pressedRef = new WeakReference<>(null);
+        }
+
+        private static void onLongPress() {
+            try {
+                ViewGroup host = pressedRef.get();
+                if (host == null) {
+                    return;
+                }
+                final String videoId = VideoInformation.getVideoId();
+                if (!VideoInformation.isVideoId(videoId)) {
+                    Logger.printDebug(() -> "Save button held, but the video is not known");
+                    return;
+                }
+                shown = true;
+                host.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+
+                cancelButtonTouch(host);
+                BulkSelect.showPlayerMenu(videoId);
+            } catch (Exception ex) {
+                Logger.printException(() -> "Save button long press failure", ex);
+            }
+        }
+    }
+
+    /**
+     * @return The channel of the page of the view, such as the Videos tab of a channel,
+     *         or null if the page is not of a channel.
+     */
+    @Nullable
+    private static String findPageChannelId(View view) {
+        // A tab of a channel page can be a page of its own, inside the page of the channel.
+        for (View current = view; current != null;
+             current = current.getParent() instanceof View parent ? parent : null) {
+            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
+                String browseId = page.patch_getBrowseId();
+                if (browseId != null && browseId.startsWith(CHANNEL_BROWSE_ID_PREFIX)) {
+                    return browseId;
+                }
+            }
+        }
+        String channelId = WatchedVideoFilter.getCurrentChannelId();
+        Logger.printDebug(() -> "Channel of the page: " + channelId);
+        return channelId.isEmpty() ? null : channelId;
+    }
+
+    /**
+     * @return If the view is on the Watch later playlist page.
+     */
+    private static boolean isOnWatchLaterPage(View view) {
+        for (View current = view; current != null;
+             current = current.getParent() instanceof View parent ? parent : null) {
+            if (current.getTag(FRAGMENT_VIEW_TAG) instanceof NavigationBar.BrowsePage page) {
+                String browseId = page.patch_getBrowseId();
+                return browseId != null
+                        && (browseId.equals(PLAYLIST_BROWSE_ID_PREFIX + SaveToWatchLaterPatch.WATCH_LATER_PLAYLIST_ID)
+                        || browseId.equals(PLAYLIST_BROWSE_ID_PREFIX + getSavedVideosPlaylistId()));
+            }
+        }
+        return false;
+    }
+
+    @Nullable
+    private static Drawable removeOlderIcon;
+
+    /**
+     * Called by {@link FlyoutUtils} for the menus of videos. Adds an item that removes the older videos
+     * of the channel of the video from Watch later, to the menus of the videos of the Watch later playlist.
+     *
+     * @param videoId The video of the menu, not empty.
+     * @param sender  The button that opened the menu, such as the menu button of a video of the playlist.
+     */
+    public static int addWatchLaterFlyoutButton(Object flyoutPanel, int nextButtonIndex, String videoId,
+                                                @Nullable View sender) {
+        try {
+            if (!BULK_SELECT || AuthUtils.isNotLoggedIn() || sender == null || !isOnWatchLaterPage(sender)) {
+                return nextButtonIndex;
+            }
+            if (removeOlderIcon == null) {
+                removeOlderIcon = ResourceUtils.getDrawable(USE_EXPERIMENTAL_ICONS
+                        ? "yt_outline_experimental_circle_slash_vd_theme_24" : "yt_outline_trash_can_black_24");
+            }
+            return FlyoutUtils.addFlyoutButton(
+                    flyoutPanel,
+                    removeOlderIcon,
+                    str("morphe_feed_watch_later_menu_remove_older"),
+                    v -> {
+                        FlyoutUtils.dismissFlyout();
+                        BulkSelect.findOlderVideos(videoId, null);
+                    },
+                    nextButtonIndex
+            );
+        } catch (Exception ex) {
+            Logger.printException(() -> "addWatchLaterFlyoutButton failure", ex);
+            return nextButtonIndex;
         }
     }
 
@@ -546,6 +922,7 @@ public final class FeedVideoActionsPatch {
          */
         private final class ThumbnailButton extends TranslucentDrawable {
             private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint selectionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             private final GlassThumbnailBadgesPatch.Glass glass = new GlassThumbnailBadgesPatch.Glass();
             private final float[] glassRadii = new float[8];
             private final RectF glassBounds = new RectF();
@@ -593,14 +970,40 @@ public final class FeedVideoActionsPatch {
                     canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, backgroundPaint);
                 }
 
+                final int selectionState = isQueue || !BULK_SELECT
+                        ? BulkSelect.STATE_NONE : BulkSelect.stateOf(videoId);
+                if (selectionState == BulkSelect.STATE_SELECTED) {
+                    // Filled like a checked box.
+                    selectionPaint.setStyle(Paint.Style.FILL);
+                    selectionPaint.setColor(BulkSelect.SELECTED_COLOR);
+                    canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, selectionPaint);
+                } else if (selectionState == BulkSelect.STATE_UNSELECTED) {
+                    // An empty ring like an unchecked box.
+                    final float stroke = radius / 8f;
+                    selectionPaint.setStyle(Paint.Style.STROKE);
+                    selectionPaint.setStrokeWidth(stroke);
+                    selectionPaint.setColor(BADGE_ICON_COLOR);
+                    canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(),
+                            radius * 0.6f, selectionPaint);
+                }
+
                 Drawable icon = isQueue ? getQueueIcon()
+                        : selectionState == BulkSelect.STATE_UNSELECTED ? null
                         : getWatchLaterIcon(videoId != null && savedVideos.containsKey(videoId));
                 if (icon != null) {
                     final int iconSize = bounds.width() * BADGE_ICON_DP / BADGE_SIZE_DP;
                     final int left = bounds.centerX() - iconSize / 2;
                     final int top = bounds.centerY() - iconSize / 2;
                     icon.setBounds(left, top, left + iconSize, top + iconSize);
+                    // Videos that are not in Watch later cannot be selected.
+                    final boolean dimmed = selectionState == BulkSelect.STATE_DIMMED;
+                    if (dimmed) {
+                        icon.setAlpha(BulkSelect.DIMMED_ICON_ALPHA);
+                    }
                     icon.draw(canvas);
+                    if (dimmed) {
+                        icon.setAlpha(0xFF);
+                    }
                 }
             }
         }
@@ -663,6 +1066,13 @@ public final class FeedVideoActionsPatch {
     }
 
     /**
+     * @return If the host is shaped like a video card: a full width card, or a card of a row of a grid.
+     */
+    private static boolean isCardShaped(ViewGroup host) {
+        return gridCards.contains(host) ? isGridCardShaped(host) : isVideoShaped(host);
+    }
+
+    /**
      * @return If the view is where the menu button of a video is:
      *         small, below the thumbnail and at the end side.
      */
@@ -685,9 +1095,10 @@ public final class FeedVideoActionsPatch {
         final int max = dp(root, MENU_BUTTON_MAX_DP);
         final int width = root.getWidth();
         // The channel avatar has the same size, at the start side.
+        final float minCenterX = gridCards.contains(root) ? GRID_MENU_BUTTON_MIN_CENTER_X : MENU_BUTTON_MIN_CENTER_X;
         final boolean atEndSide = ViewDirection.isRightToLeft(root)
-                ? rect.centerX() <= width * (1 - MENU_BUTTON_MIN_CENTER_X)
-                : rect.centerX() >= width * MENU_BUTTON_MIN_CENTER_X;
+                ? rect.centerX() <= width * (1 - minCenterX)
+                : rect.centerX() >= width * minCenterX;
         if (rect.width() < min || rect.width() > max || rect.height() < min || rect.height() > max || !atEndSide) {
             return false;
         }
@@ -1159,7 +1570,7 @@ public final class FeedVideoActionsPatch {
         View sideThumbnail = null;
         Rect sideThumbnailBounds = null;
         // Posts with many images are shaped like a video, and show their images in a list that scrolls sideways.
-        if (isVideoShaped(host) && !FeedVideoCardsPatch.hasHorizontalList(host)) {
+        if (isCardShaped(host) && !FeedVideoCardsPatch.hasHorizontalList(host)) {
             String learned = getLearnedPattern(host);
             menuButton = findMenuButton(host, learned);
             // Until the menu button is learned, buttons are found only by their shape,
@@ -1169,8 +1580,22 @@ public final class FeedVideoActionsPatch {
                     && !FeedVideoCardsPatch.isCardPlayingInline(host)) {
                 menuButton = null;
             }
+            // The menu button of a card of a grid can have another description than the one learned
+            // on the full width cards, so it's found by its shape, on a card with a duration.
+            if (menuButton == null && !learned.isEmpty() && gridCards.contains(host) && hasVideoBadge(host)) {
+                menuButton = findMenuButton(host, "");
+            }
         }
-        if (menuButton == null) {
+        if (menuButton == null && !gridCards.contains(host) && !ElementHostsPatch.isElementHost(host.getParent())
+                && updateGridRow(host)) {
+            // The root host is a row of a grid, whose cards got the buttons.
+            VideoCard rowCard = cards.remove(host);
+            if (rowCard != null) {
+                rowCard.buttons.remove();
+            }
+            return null;
+        }
+        if (menuButton == null && !gridCards.contains(host)) {
             SideCard side = findSideCard(host);
             if (side != null) {
                 menuButton = side.menuButton();
@@ -1185,7 +1610,10 @@ public final class FeedVideoActionsPatch {
                 // thumbnail, such as of the classic layout, is not mounted while only the thumbnail
                 // is shown, as when the card leaves the screen. The button is kept
                 // until the card is fully shown and still has no menu button.
-                if (card.buttons.added && isVideoShaped(host) && FeedVideoCardsPatch.scheduleScrollCheck(host)) {
+                final boolean gridCard = gridCards.contains(host);
+                ViewGroup scrollRoot = gridCard ? findRootHost(host) : host;
+                if (card.buttons.added && isCardShaped(host) && scrollRoot != null
+                        && FeedVideoCardsPatch.scheduleScrollCheck(scrollRoot)) {
                     return card;
                 }
                 card.buttons.remove();
@@ -1220,11 +1648,111 @@ public final class FeedVideoActionsPatch {
                 if (WATCH_LATER_BUTTON && card.buttons.added) {
                     fetchSavedVideosIfNeeded();
                 }
+                if (BULK_SELECT && card.buttons.added) {
+                    BulkSelect.onCardShown(videoId);
+                }
             } else {
                 card.buttons.remove();
             }
         }
         return card;
+    }
+
+    /**
+     * Finds the cards of a row of a grid in a root host, such as on the Videos tab of a channel,
+     * whose root host is around the whole row, and gives each card its buttons.
+     * {@link FeedVideoCardsPatch} also finds such cards, but only cards as wide as a full width card.
+     *
+     * @return If the root host is a row of at least two cards.
+     */
+    private static boolean updateGridRow(ViewGroup root) {
+        if (FeedVideoCardsPatch.hasHorizontalList(root) || FeedVideoCardsPatch.isInDialog(root)) {
+            return false;
+        }
+        ViewGroup row = root;
+        for (int depth = 0; depth < MAX_GRID_ROW_DEPTH; depth++) {
+            ViewGroup single = null;
+            int hosts = 0;
+            for (int i = 0, count = row.getChildCount(); i < count; i++) {
+                if (row.getChildAt(i) instanceof ViewGroup child && ElementHostsPatch.isElementHost(child)
+                    && child.getVisibility() == View.VISIBLE) {
+                    single = child;
+                    hosts++;
+                }
+            }
+            if (hosts != 1) {
+                break;
+            }
+            row = single;
+        }
+
+        List<ViewGroup> rowCards = new ArrayList<>();
+        for (int i = 0, count = row.getChildCount(); i < count; i++) {
+            // Only videos, which show a duration or a live badge, unlike Shorts, playlists and posts.
+            if (row.getChildAt(i) instanceof ViewGroup child && ElementHostsPatch.isElementHost(child)
+                    && child.getVisibility() == View.VISIBLE
+                    && isGridCardShaped(child) && hasVideoBadge(child)) {
+                rowCards.add(child);
+            }
+        }
+        if (rowCards.size() < 2) {
+            return false;
+        }
+
+        for (ViewGroup rowCard : rowCards) {
+            if (gridCards.add(rowCard)) {
+                Logger.printDebug(() -> "Found a card of a grid row of " + rowCards.size() + " cards");
+            }
+            updateCard(rowCard);
+        }
+        return true;
+    }
+
+    private static boolean isGridCardShaped(ViewGroup host) {
+        final int width = host.getWidth();
+        return width >= dp(host, MIN_GRID_CARD_WIDTH_DP)
+                && host.getHeight() >= width * THUMBNAIL_RATIO + dp(host, MIN_DETAILS_HEIGHT_DP)
+                // Not taller than a 16:9 thumbnail with its texts, unlike Shorts.
+                && host.getHeight() <= width * THUMBNAIL_RATIO + dp(host, MAX_GRID_CARD_DETAILS_DP);
+    }
+
+    /**
+     * Called when {@link FeedVideoCardsPatch} finds a card of a row of a grid, inside a root host around the
+     * whole row, such as on the Videos tab of a channel. The root host is not shaped like one video, so
+     * the card gets the buttons itself.
+     *
+     * @param videoId The video of the card, or null if it's not known or the card is a playlist.
+     */
+    public static void onGridCardLaidOut(ViewGroup card, @Nullable String videoId) {
+        if (!CARD_ACTIONS_ENABLED) {
+            return;
+        }
+        try {
+            gridCards.add(card);
+            VideoCard videoCard = cards.get(card);
+            if (videoCard != null && videoCard.buttons.added && videoId != null
+                    && !videoId.equals(videoCard.buttons.videoId)) {
+                // Litho reused the card for another video.
+                videoCard.buttons.remove();
+                cards.remove(card);
+            }
+            updateCard(card);
+        } catch (Exception ex) {
+            Logger.printException(() -> "onGridCardLaidOut failure", ex);
+        }
+    }
+
+    /**
+     * Called when a card of a row of a grid is no longer in its row, as Litho reuses the hosts.
+     */
+    public static void onGridCardRemoved(ViewGroup card) {
+        if (!gridCards.remove(card)) {
+            return;
+        }
+        VideoCard videoCard = cards.remove(card);
+        if (videoCard != null) {
+            videoCard.buttons.remove();
+        }
     }
 
     /**
@@ -1277,7 +1805,11 @@ public final class FeedVideoActionsPatch {
      * @return If the touch was handled and must not be given to the children.
      */
     public static boolean onComponentHostTouch(ViewGroup host, MotionEvent event) {
-        if (!ENABLED || dispatchingCancel || ElementHostsPatch.isElementHost(host.getParent())) {
+        if (SAVE_BUTTON_TOUCH && !dispatchingCancel && SaveButtonLongPress.onTouch(host, event)) {
+            return true;
+        }
+        if (!ENABLED || dispatchingCancel
+                || (ElementHostsPatch.isElementHost(host.getParent()) && !gridCards.contains(host))) {
             return false;
         }
         try {
@@ -1436,6 +1968,11 @@ public final class FeedVideoActionsPatch {
                 handler.postDelayed(badgeLongPressRunnable, BADGE_LONG_PRESS_TIMEOUT_MS);
                 return true;
             }
+        }
+
+        if (gridCards.contains(host)) {
+            // The other gestures of a card of a grid are left to the app.
+            return false;
         }
 
         final boolean trackLongPress = LONG_PRESS_MENU && card != null && card.getMenuButton() != null;
@@ -1636,6 +2173,17 @@ public final class FeedVideoActionsPatch {
      */
     @Nullable
     private static String findCardVideoId(ViewGroup host) {
+        if (gridCards.contains(host)) {
+            // Found by FeedVideoCardsPatch when it found the cards of the row.
+            String gridVideoId = FeedVideoCardsPatch.getCardVideoId(host);
+            if (!VideoInformation.isVideoId(gridVideoId)) {
+                gridVideoId = FeedVideoCardsPatch.findGridCardVideoId(host);
+            }
+            if (VideoInformation.isVideoId(gridVideoId)) {
+                return gridVideoId;
+            }
+            return FeedVideoCardsPatch.findVideoIdByDescription(host, false);
+        }
         String cardVideoId = FeedVideoCardsPatch.findVideoId(host);
         // The texts of a card that is not fully shown may not be drawn.
         return VideoInformation.isVideoId(cardVideoId)
@@ -1683,6 +2231,9 @@ public final class FeedVideoActionsPatch {
                 savedVideosFetching = false;
                 if (changes != savedVideosChanges.get()) {
                     savedVideosFetchTime = 0; // The list may not have the change, so it's loaded again.
+                    if (SaveButtonLongPress.pendingToggleVideoId != null) {
+                        fetchSavedVideosIfNeeded();
+                    }
                 } else if (videos != null) {
                     savedVideos.clear();
                     savedVideos.putAll(videos);
@@ -1692,6 +2243,9 @@ public final class FeedVideoActionsPatch {
                         setSaveButtonState(entry.getKey(), entry.getValue());
                     }
                     pendingSaveButtons.clear();
+                }
+                if (changes == savedVideosChanges.get()) {
+                    SaveButtonLongPress.onSavedVideosLoaded(videos != null);
                 }
             });
         });
@@ -1743,6 +2297,9 @@ public final class FeedVideoActionsPatch {
     }
 
     private static void updateWatchLaterBadges() {
+        if (BULK_SELECT) {
+            BulkSelect.onSavedVideosChanged();
+        }
         for (VideoCard card : cards.values()) {
             card.buttons.watchLater.invalidateSelf();
         }
@@ -1834,6 +2391,17 @@ public final class FeedVideoActionsPatch {
             return;
         }
 
+        if (BULK_SELECT && BulkSelect.handleTap(videoId, saveToPlaylist, findPageChannelId(host))) {
+            return;
+        }
+        runVideoCommand(videoId, saveToPlaylist);
+    }
+
+    /**
+     * @param saveToPlaylist Opens Save to playlist, otherwise the video is saved to or removed from Watch later.
+     */
+    private static void runVideoCommand(String videoId, boolean saveToPlaylist) {
+
         final boolean saved = savedVideos.containsKey(videoId);
         Logger.printDebug(() -> (saveToPlaylist ? "Opening Save to playlist: "
                 : saved ? "Removing from Watch later: " : "Saving to Watch later: ") + videoId);
@@ -1920,4 +2488,463 @@ public final class FeedVideoActionsPatch {
             Logger.printException(() -> "onFlyoutCreated failure", ex);
         }
     }
+
+    /**
+     * Selects several videos of Watch later on the feed cards, such as on the Videos tab of a channel,
+     * and removes them from Watch later together.
+     * <ul>
+     *   <li>Tapping and holding the check mark of a saved video starts selecting, with that video selected.</li>
+     *   <li>While selecting, the Watch later button of a saved video is a checkbox: an empty ring,
+     *       or filled when selected. Tapping it selects or unselects the video. Videos that are
+     *       not in Watch later are dimmed and cannot be selected.</li>
+     *   <li>A bar at the bottom of the screen shows how many videos are selected, and can select all,
+     *       remove the selected videos, or cancel. Select all also selects the saved videos that are
+     *       shown later while scrolling, except the ones unselected by tapping.</li>
+     * </ul>
+     * The selection is kept across pages until it's removed or canceled, so videos of several channels
+     * can be removed together. The removal runs the playlist edit command of the app, the same as
+     * the Watch later button, so the app updates its own save buttons and shows its own message.
+     * Used only on the main thread.
+     */
+    private static final class BulkSelect {
+        static final int STATE_NONE = 0;
+        /** A saved video that is not selected. */
+        static final int STATE_UNSELECTED = 1;
+        static final int STATE_SELECTED = 2;
+        /** A video that is not saved, which cannot be selected. */
+        static final int STATE_DIMMED = 3;
+
+        static final int SELECTED_COLOR = 0xFFCC0000;
+        static final int DIMMED_ICON_ALPHA = 0x55;
+        private static final int BAR_COLOR = 0xF0212121;
+        private static final int BAR_TEXT_COLOR = 0xFFFFFFFF;
+        private static final int BAR_REMOVE_COLOR = 0xFFFF6E6E;
+        private static final int BAR_CORNER_DP = 24;
+        private static final int BAR_SIDE_MARGIN_DP = 12;
+        /** Above the navigation bar of the app. */
+        private static final int BAR_BOTTOM_MARGIN_DP = 72;
+        private static final int BAR_PADDING_DP = 8;
+        private static final int BAR_BUTTON_PADDING_DP = 12;
+        private static final int BAR_ELEVATION_DP = 8;
+        /** Videos removed by one edit command, so a large selection is not one huge request. */
+        private static final int MAX_VIDEOS_PER_COMMAND = 50;
+
+        private static boolean active;
+        /** If the saved videos shown while scrolling are selected too. */
+        private static boolean selectAll;
+        private static final Set<String> selected = new LinkedHashSet<>();
+        /** Videos unselected by tapping, which select all does not select again. */
+        private static final Set<String> unselected = new HashSet<>();
+        private static WeakReference<View> barRef = new WeakReference<>(null);
+        private static WeakReference<TextView> countRef = new WeakReference<>(null);
+
+        static int stateOf(@Nullable String videoId) {
+            if (!active || videoId == null) {
+                return STATE_NONE;
+            }
+            if (!savedVideos.containsKey(videoId)) {
+                return STATE_DIMMED;
+            }
+            return selected.contains(videoId) ? STATE_SELECTED : STATE_UNSELECTED;
+        }
+
+        /**
+         * @param longPress If the Watch later button was tapped and held.
+         * @return If the tap was handled, and the Watch later button must not run its own action.
+         */
+        static boolean handleTap(String videoId, boolean longPress, @Nullable String pageChannelId) {
+            final boolean saved = savedVideos.containsKey(videoId);
+            if (active) {
+                if (saved) {
+                    toggle(videoId);
+                } else {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_not_saved"));
+                }
+                return true;
+            }
+            if (longPress) {
+                return showMenu(videoId, saved, pageChannelId);
+            }
+            return false;
+        }
+
+        /**
+         * The menu of a video, shown by tapping and holding its Watch later button.
+         * Selecting starts only from a saved video, as only saved videos can be selected.
+         *
+         * @param saved         If the video is in Watch later.
+         * @param pageChannelId The channel of the page of the video, or null if it's not a page of a channel.
+         * @return If the menu is shown.
+         */
+        private static boolean showMenu(String videoId, boolean saved, @Nullable String pageChannelId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return false;
+            }
+            List<String> items = new ArrayList<>();
+            List<Runnable> actions = new ArrayList<>();
+            items.add(str("morphe_feed_watch_later_menu_remove_older"));
+            actions.add(() -> findOlderVideos(videoId, pageChannelId));
+            if (saved) {
+                items.add(str("morphe_feed_watch_later_menu_select"));
+                actions.add(() -> start(videoId));
+            }
+            items.add(str("morphe_feed_watch_later_menu_save_to_playlist"));
+            actions.add(() -> runVideoCommand(videoId, true));
+
+            new AlertDialog.Builder(activity)
+                    .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                        try {
+                            actions.get(which).run();
+                        } catch (Exception ex) {
+                            Logger.printException(() -> "Watch later menu failure", ex);
+                        }
+                    })
+                    .show();
+            return true;
+        }
+
+        /**
+         * Finds the videos of Watch later that the channel of the video uploaded before it,
+         * and asks to remove them.
+         */
+        /** Counts the searches, so a canceled search does not show its videos. */
+        private static int olderVideosSearch;
+
+        /**
+         * The menu of the video of the player, shown by tapping and holding its Save button.
+         */
+        static void showPlayerMenu(String videoId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            String[] items = {
+                    str("morphe_feed_watch_later_menu_remove_older"),
+                    str("morphe_feed_watch_later_menu_save_to_playlist"),
+            };
+            new AlertDialog.Builder(activity)
+                    .setItems(items, (dialog, which) -> {
+                        try {
+                            if (which == 0) {
+                                findOlderVideos(videoId, null);
+                            } else {
+                                runVideoCommand(videoId, true);
+                            }
+                        } catch (Exception ex) {
+                            Logger.printException(() -> "Player Watch later menu failure", ex);
+                        }
+                    })
+                    .show();
+        }
+
+        private static void findOlderVideos(String videoId, @Nullable String pageChannelId) {
+            if (AuthUtils.isNotLoggedIn()) {
+                return;
+            }
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            final int search = ++olderVideosSearch;
+            final AlertDialog loader = WatchLaterOlderVideosDialog.showLoader(activity, () -> {
+                if (olderVideosSearch == search) {
+                    olderVideosSearch++;
+                }
+            });
+            final Map<String, String> requestHeader = AuthUtils.getRequestHeader();
+            final String playlistId = getSavedVideosPlaylistId();
+            Utils.runOnBackgroundThread(() -> {
+                OlderChannelVideosRequest.Result result =
+                        OlderChannelVideosRequest.fetch(playlistId, videoId, pageChannelId, requestHeader);
+                Utils.runOnMainThread(() -> {
+                    if (olderVideosSearch != search) {
+                        return; // Canceled.
+                    }
+                    try {
+                        loader.dismiss();
+                    } catch (Exception ex) {
+                        Logger.printDebug(() -> "Loader already closed", ex);
+                    }
+                    onOlderVideosFound(result);
+                });
+            });
+        }
+
+        private static void onOlderVideosFound(OlderChannelVideosRequest.Result result) {
+            switch (result.status()) {
+                case FAILED -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_failed"));
+                    return;
+                }
+                case CHANNEL_NOT_FOUND -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_channel_unknown"));
+                    return;
+                }
+                case VIDEO_NOT_IN_UPLOADS -> {
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_older_unknown"));
+                    return;
+                }
+                default -> {
+                }
+            }
+            final List<OlderChannelVideosRequest.Video> videos = result.videos();
+            if (videos.isEmpty()) {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_older_none"));
+                return;
+            }
+            Activity activity = Utils.getActivity();
+            if (activity == null) {
+                return;
+            }
+            String channel = result.channelName().isEmpty()
+                    ? str("morphe_feed_watch_later_older_this_channel") : result.channelName();
+            WatchLaterOlderVideosDialog.showList(activity,
+                    str("morphe_feed_watch_later_older_list_title", videos.size(), channel),
+                    videos, BulkSelect::remove);
+        }
+
+        private static boolean start(String videoId) {
+            Activity activity = Utils.getActivity();
+            if (activity == null || !showBar(activity)) {
+                return false;
+            }
+            Logger.printDebug(() -> "Selecting Watch later videos, starting with: " + videoId);
+            active = true;
+            selectAll = false;
+            selected.clear();
+            unselected.clear();
+            selected.add(videoId);
+            refresh();
+            return true;
+        }
+
+        private static void toggle(String videoId) {
+            if (selected.remove(videoId)) {
+                unselected.add(videoId);
+            } else {
+                selected.add(videoId);
+                unselected.remove(videoId);
+            }
+            refresh();
+        }
+
+        private static void selectAllVideos() {
+            selectAll = true;
+            unselected.clear();
+            for (VideoCard card : cards.values()) {
+                String videoId = card.buttons.videoId;
+                if (card.buttons.added && videoId != null && savedVideos.containsKey(videoId)) {
+                    selected.add(videoId);
+                }
+            }
+            refresh();
+        }
+
+        /**
+         * Called when the Watch later button of a card is placed, such as while scrolling.
+         */
+        static void onCardShown(@Nullable String videoId) {
+            if (active && selectAll && videoId != null && savedVideos.containsKey(videoId)
+                    && !unselected.contains(videoId) && selected.add(videoId)) {
+                updateCount();
+            }
+        }
+
+        /**
+         * A selected video removed from Watch later in another way, such as with its menu, is unselected.
+         */
+        static void onSavedVideosChanged() {
+            if (active && selected.retainAll(savedVideos.keySet())) {
+                updateCount();
+            }
+        }
+
+        static void stop() {
+            active = false;
+            selectAll = false;
+            selected.clear();
+            unselected.clear();
+            View bar = barRef.get();
+            barRef = new WeakReference<>(null);
+            countRef = new WeakReference<>(null);
+            if (bar != null && bar.getParent() instanceof ViewGroup parent) {
+                parent.removeView(bar);
+            }
+            invalidateBadges();
+        }
+
+        private static void refresh() {
+            updateCount();
+            invalidateBadges();
+        }
+
+        private static void invalidateBadges() {
+            for (VideoCard card : cards.values()) {
+                card.buttons.watchLater.invalidateSelf();
+            }
+        }
+
+        private static void updateCount() {
+            TextView count = countRef.get();
+            if (count != null) {
+                count.setText(str("morphe_feed_watch_later_bulk_selected", selected.size()));
+            }
+        }
+
+        private static void confirmRemove() {
+            if (selected.isEmpty()) {
+                Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_none_selected"));
+                return;
+            }
+            final List<String> videoIds = new ArrayList<>(selected);
+            Activity activity = Utils.getActivity();
+            if (videoIds.size() == 1 || activity == null) {
+                // One video is removed right away, the same as tapping its check mark.
+                remove(videoIds);
+                return;
+            }
+            new AlertDialog.Builder(activity)
+                    .setTitle(str("morphe_feed_watch_later_bulk_confirm_title"))
+                    .setMessage(str("morphe_feed_watch_later_bulk_confirm_message", videoIds.size()))
+                    .setPositiveButton(str("morphe_feed_watch_later_bulk_remove"), (dialog, which) -> remove(videoIds))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+        }
+
+        private static void remove(List<String> videoIds) {
+            try {
+                final String playlistId = getSavedVideosPlaylistId();
+                int removed = 0;
+                for (int start = 0; start < videoIds.size(); start += MAX_VIDEOS_PER_COMMAND) {
+                    List<String> part = videoIds.subList(start,
+                            Math.min(start + MAX_VIDEOS_PER_COMMAND, videoIds.size()));
+                    var edit = PlaylistQueueRenderer.PlaylistEditEndpoint.newBuilder().setPlaylistId(playlistId);
+                    for (String videoId : part) {
+                        edit.addActions(PlaylistQueueRenderer.PlaylistEditAction.newBuilder()
+                                .setAction(PlaylistEdit.PlaylistEditActionType.ACTION_REMOVE_VIDEO_BY_VIDEO_ID_VALUE)
+                                .setRemovedVideoId(videoId));
+                        // The save buttons of the video are updated the same as by the menu items.
+                        String entityKey = EntityKeys.videoKey(EntityKeys.SAVE_TO_PLAYLIST_LIST_ENTITY_TYPE, videoId);
+                        edit.addClientActions(SaveToWatchLaterPatch.saveButtonStateCommand(entityKey,
+                                PlaylistQueueRenderer.SaveToPlaylistListEntityUpdateCommand.Action.REMOVE));
+                    }
+                    var command = PlaylistQueueRenderer.NavigationEndpoint.newBuilder()
+                            .setPlaylistEditEndpoint(edit)
+                            .build();
+                    if (!CommandRouterPatch.executeCommand(command.toByteArray(), new HashMap<>())) {
+                        Logger.printDebug(() -> "No command router of a shown activity");
+                        break;
+                    }
+                    for (String videoId : part) {
+                        savedVideos.remove(videoId);
+                    }
+                    removed += part.size();
+                }
+
+                final int removedCount = removed;
+                Logger.printDebug(() -> "Removed " + removedCount + " of " + videoIds.size()
+                        + " selected videos from Watch later");
+                if (removed > 0) {
+                    // The command does not tell if it worked, but the app shows its own message.
+                    savedVideosChanges.incrementAndGet();
+                    Utils.showSnackbarShort(str("morphe_feed_watch_later_bulk_removed", removed));
+                }
+            } catch (Exception ex) {
+                Logger.printException(() -> "remove failure", ex);
+            }
+            stop();
+            updateWatchLaterBadges();
+        }
+
+        /**
+         * @return If the bar is shown.
+         */
+        private static boolean showBar(Activity activity) {
+            View existing = barRef.get();
+            if (existing != null && existing.isAttachedToWindow()) {
+                return true;
+            }
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            if (content == null) {
+                return false;
+            }
+
+            final float density = activity.getResources().getDisplayMetrics().density;
+            LinearLayout bar = new LinearLayout(activity);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            final int padding = Math.round(BAR_PADDING_DP * density);
+            bar.setPadding(padding * 2, padding, padding, padding);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(BAR_COLOR);
+            background.setCornerRadius(BAR_CORNER_DP * density);
+            bar.setBackground(background);
+            bar.setElevation(BAR_ELEVATION_DP * density);
+            // Touches between the buttons are not given to the feed below the bar.
+            bar.setClickable(true);
+
+            TextView count = new TextView(activity);
+            count.setTextColor(BAR_TEXT_COLOR);
+            count.setTextSize(15);
+            count.setTypeface(count.getTypeface(), android.graphics.Typeface.BOLD);
+            count.setSingleLine(true);
+            bar.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_select_all"),
+                    BAR_TEXT_COLOR, v -> selectAllVideos()));
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_remove"),
+                    BAR_REMOVE_COLOR, v -> confirmRemove()));
+            bar.addView(barButton(activity, density, str("morphe_feed_watch_later_bulk_cancel"),
+                    BAR_TEXT_COLOR, v -> stop()));
+
+            bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(@NonNull View view) {
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(@NonNull View view) {
+                    // The activity was closed. stop() clears the bar before removing it.
+                    if (barRef.get() == view) {
+                        stop();
+                    }
+                }
+            });
+
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM);
+            final int sideMargin = Math.round(BAR_SIDE_MARGIN_DP * density);
+            params.setMargins(sideMargin, 0, sideMargin, Math.round(BAR_BOTTOM_MARGIN_DP * density));
+            content.addView(bar, params);
+
+            barRef = new WeakReference<>(bar);
+            countRef = new WeakReference<>(count);
+            return true;
+        }
+
+        private static TextView barButton(Activity activity, float density, String text, int color,
+                                          View.OnClickListener listener) {
+            TextView button = new TextView(activity);
+            button.setText(text);
+            button.setTextColor(color);
+            button.setTextSize(14);
+            button.setTypeface(button.getTypeface(), android.graphics.Typeface.BOLD);
+            button.setSingleLine(true);
+            final int padding = Math.round(BAR_BUTTON_PADDING_DP * density);
+            button.setPadding(padding, padding, padding, padding);
+            button.setClickable(true);
+            button.setFocusable(true);
+            button.setOnClickListener(v -> {
+                try {
+                    listener.onClick(v);
+                } catch (Exception ex) {
+                    Logger.printException(() -> "Watch later selection bar click failure", ex);
+                }
+            });
+            return button;
+        }
+    }
+
 }
